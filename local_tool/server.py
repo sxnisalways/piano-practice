@@ -264,6 +264,8 @@ async def api_transcribe(
     filter_level: str = Form("normal"),
     stem_mode: str = Form("piano"),
 ):
+    if mode not in {"solo", "full", "piano_cover"}:
+        raise HTTPException(status_code=400, detail="โหมดการแกะโน้ตไม่ถูกต้อง")
     if engine not in {"basic_pitch", "transkun"}:
         raise HTTPException(status_code=400, detail="เอนจินแกะโน้ตไม่ถูกต้อง")
     if filter_level not in {"normal", "strict"}:

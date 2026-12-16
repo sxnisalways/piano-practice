@@ -340,17 +340,22 @@
           <label class="mode-card active" id="cardSolo">
             <input type="radio" name="mode" value="solo" checked />
             <span class="m-title">🎹 เปียโนเดี่ยว (เร็ว)</span>
-            <span class="m-desc">ใช้ basic-pitch (ONNX CPU) เหมาะกับคลิปที่เล่นเปียโนล้วน เร็วและกิน RAM น้อย</span>
+            <span class="m-desc">ใช้กับคลิปที่เล่นเปียโนล้วน เร็วและกิน RAM น้อย</span>
           </label>
           <label class="mode-card" id="cardFull">
             <input type="radio" name="mode" value="full" />
             <span class="m-title">🎶 เพลงเต็ม (มีร้อง/กลอง)</span>
-            <span class="m-desc">แยกแทร็กด้วย Demucs (CPU) ก่อนแกะโน้ต ใช้เวลานานขึ้นเล็กน้อย</span>
+            <span class="m-desc">แยกแทร็กด้วย Demucs 6-stem ก่อนแกะโน้ตเปียโน</span>
+          </label>
+          <label class="mode-card" id="cardCover" style="grid-column: 1 / -1;">
+            <input type="radio" name="mode" value="piano_cover" />
+            <span class="m-title">✨ Piano Cover อัตโนมัติ (มือขวาเมโลดี้ร้อง + มือซ้ายคอร์ด)</span>
+            <span class="m-desc">แยกเสียงร้องเป็นทำนองมือขวา (ทีละ 1 โน้ต) + จับคอร์ดดนตรีประกอบเป็นมือซ้าย (ช่วง C3–B3)</span>
           </label>
         </div>
 
         <div class="form-row">
-          <label class="field">
+          <label class="field" id="engineField">
             เอนจินแกะโน้ต
             <select id="engineSelect">
               <option value="basic_pitch" selected>⚡ basic-pitch (เร็ว — ONNX CPU)</option>
@@ -438,6 +443,7 @@
     const difficultySelect = document.getElementById('difficultySelect');
     const splitSelect = document.getElementById('splitSelect');
     const engineSelect = document.getElementById('engineSelect');
+    const engineField = document.getElementById('engineField');
     const filterLevelSelect = document.getElementById('filterLevelSelect');
     const stemModeRow = document.getElementById('stemModeRow');
     const stemModeSelect = document.getElementById('stemModeSelect');
@@ -473,10 +479,12 @@
 
     document.querySelectorAll('input[name="mode"]').forEach((radio) => {
       radio.addEventListener('change', () => {
-        document.getElementById('cardSolo').classList.toggle('active', radio.value === 'solo' && radio.checked);
-        document.getElementById('cardFull').classList.toggle('active', radio.value === 'full' && radio.checked);
         const modeVal = document.querySelector('input[name="mode"]:checked').value;
+        document.getElementById('cardSolo').classList.toggle('active', modeVal === 'solo');
+        document.getElementById('cardFull').classList.toggle('active', modeVal === 'full');
+        document.getElementById('cardCover').classList.toggle('active', modeVal === 'piano_cover');
         stemModeRow.style.display = modeVal === 'full' ? 'block' : 'none';
+        engineField.style.display = modeVal === 'piano_cover' ? 'none' : 'flex';
       });
     });
 

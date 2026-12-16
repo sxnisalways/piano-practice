@@ -311,6 +311,281 @@ def separate_piano_demucs(wav_path: Path, demucs_out_dir: Path, stem_mode: str =
     return piano_wav
 
 
+def separate_cover_demucs(wav_path: Path, demucs_out_dir: Path) -> tuple[Path, Path, Path]:
+    cmd = [
+        sys.executable,
+        "-m",
+        "demucs",
+        "-n",
+        "htdemucs",
+        "--device",
+        "cpu",
+        "--segment",
+        "7",
+        "--shifts",
+        "1",
+        "-j",
+        "1",
+        "-o",
+        str(demucs_out_dir),
+        str(wav_path),
+    ]
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_utf8_env(),
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Demucs แยกแทร็ก 4-stem ไม่สำเร็จ: {proc.stderr[-500:]}")
+
+    stem_dir = demucs_out_dir / "htdemucs" / wav_path.stem
+    vocals_wav = stem_dir / "vocals.wav"
+    bass_wav = stem_dir / "bass.wav"
+    other_wav = stem_dir / "other.wav"
+    if not vocals_wav.exists() or not bass_wav.exists() or not other_wav.exists():
+        raise FileNotFoundError("ไม่พบไฟล์ vocals.wav / bass.wav / other.wav จาก Demucs")
+    return vocals_wav, bass_wav, other_wav
+
+
+def extract_vocal_melody_notes(vocals_wav: Path, filter_level: str = "normal") -> list[pretty_midi.Note]:
+    import librosa
+    from scipy.ndimage import median_filter
+
+    y, sr = librosa.load(str(vocals_wav), sr=22050, mono=True)
+    if y.size == 0:
+        return []
+
+    hop_length = 512
+    frame_length = 2048
+    rms = librosa.feature.rms(y=y, frame_length=frame_length, hop_length=hop_length)[0]
+    p95 = float(np.percentile(rms, 95)) if rms.size else 0.0
+    rms_thresh = max(0.012, 0.12 * p95)
+
+    f0, voiced_flag, voiced_probs = librosa.pyin(
+        y,
+        fmin=float(librosa.note_to_hz("C3")),
+        fmax=float(librosa.note_to_hz("C6")),
+        sr=sr,
+        frame_length=frame_length,
+        hop_length=hop_length,
+    )
+
+    n_frames = min(len(f0), len(rms))
+    valid = np.zeros(n_frames, dtype=bool)
+    midi_f = np.zeros(n_frames, dtype=float)
+    for i in range(n_frames):
+        if (
+            bool(voiced_flag[i])
+            and np.isfinite(f0[i])
+            and f0[i] > 0
+            and float(voiced_probs[i]) >= 0.30
+            and float(rms[i]) >= rms_thresh
+        ):
+            valid[i] = True
+            midi_f[i] = float(librosa.hz_to_midi(f0[i]))
+
+    if not np.any(valid):
+        return []
+
+    # Median filter across contiguous voiced segments to remove vibrato
+    smoothed = np.full(n_frames, -1, dtype=int)
+    idx = 0
+    while idx < n_frames:
+        if not valid[idx]:
+            idx += 1
+            continue
+        end_idx = idx
+        while end_idx < n_frames and valid[end_idx]:
+            end_idx += 1
+        seg = midi_f[idx:end_idx]
+        win = min(7, len(seg) if len(seg) % 2 == 1 else max(1, len(seg) - 1))
+        if win >= 3:
+            seg = median_filter(seg, size=win, mode="nearest")
+        smoothed[idx:end_idx] = np.rint(seg).astype(int)
+        idx = end_idx
+
+    # Bridge tiny unvoiced gaps (<= 3 frames ~ 0.07s) between identical pitches
+    i = 0
+    while i < n_frames:
+        if smoothed[i] == -1:
+            j = i
+            while j < n_frames and smoothed[j] == -1:
+                j += 1
+            if i > 0 and j < n_frames and (j - i) <= 3 and smoothed[i - 1] == smoothed[j]:
+                smoothed[i:j] = smoothed[i - 1]
+            i = j
+        else:
+            i += 1
+
+    min_dur = 0.15 if filter_level == "strict" else 0.12
+    frame_dur = hop_length / float(sr)
+    notes: list[pretty_midi.Note] = []
+
+    i = 0
+    while i < n_frames:
+        p = int(smoothed[i])
+        if p < 0:
+            i += 1
+            continue
+        j = i + 1
+        while j < n_frames and int(smoothed[j]) == p:
+            j += 1
+        start_t = i * frame_dur
+        end_t = j * frame_dur
+        if (end_t - start_t) >= min_dur:
+            seg_rms = float(np.mean(rms[i:j]))
+            norm_vel = min(1.0, seg_rms / max(p95, 1e-4))
+            vel = int(round(68 + norm_vel * 37))
+            notes.append(
+                pretty_midi.Note(
+                    velocity=max(65, min(105, vel)),
+                    pitch=p,
+                    start=float(start_t),
+                    end=float(end_t),
+                )
+            )
+        i = j
+
+    if not notes:
+        return []
+
+    # Keep melody comfortably in Right Hand above C3-B3 chords
+    median_pitch = float(np.median([n.pitch for n in notes]))
+    shift = 12 if median_pitch < 60 else 0
+    cleaned: list[pretty_midi.Note] = []
+    for n in notes:
+        p = max(55, min(96, n.pitch + shift))
+        n.pitch = p
+        if cleaned and cleaned[-1].end > n.start - 0.02:
+            cleaned[-1].end = n.start - 0.02
+            if cleaned[-1].end - cleaned[-1].start < 0.08:
+                cleaned.pop()
+        cleaned.append(n)
+
+    return cleaned
+
+
+def extract_accomp_chord_notes(bass_wav: Path, other_wav: Path, filter_level: str = "normal") -> list[pretty_midi.Note]:
+    import librosa
+
+    sr = 22050
+    y_b, _ = librosa.load(str(bass_wav), sr=sr, mono=True)
+    y_o, _ = librosa.load(str(other_wav), sr=sr, mono=True)
+    min_len = min(len(y_b), len(y_o))
+    if min_len == 0:
+        return []
+
+    y_b = y_b[:min_len]
+    y_o = y_o[:min_len]
+    accomp = 0.65 * y_b + 0.65 * y_o
+    peak = float(np.max(np.abs(accomp)))
+    if peak > 0.95:
+        accomp = accomp * (0.95 / peak)
+
+    total_dur = min_len / float(sr)
+    hop_length = 512
+
+    chroma_full = librosa.feature.chroma_cqt(y=accomp, sr=sr, hop_length=hop_length)
+    bass_rms = float(np.sqrt(np.mean(np.square(y_b))))
+    if bass_rms > 0.004:
+        chroma_bass = librosa.feature.chroma_cqt(
+            y=y_b, sr=sr, hop_length=hop_length, fmin=float(librosa.note_to_hz("C2")), n_octaves=2
+        )
+        chroma = 0.65 * chroma_full + 0.35 * chroma_bass
+    else:
+        chroma = chroma_full
+
+    rms = librosa.feature.rms(y=accomp, frame_length=2048, hop_length=hop_length)[0]
+
+    # Build beat-aligned windows (2 beats normal, 4 beats strict)
+    beats_per_chord = 4 if filter_level == "strict" else 2
+    windows: list[tuple[float, float]] = []
+    try:
+        _, beat_frames = librosa.beat.beat_track(y=accomp, sr=sr, hop_length=hop_length)
+        beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=hop_length)
+        if len(beat_times) >= 4:
+            grid = [0.0] + [float(t) for t in beat_times[::beats_per_chord] if t > 0.15]
+            if total_dur - grid[-1] > 0.25:
+                grid.append(total_dur)
+            for idx in range(len(grid) - 1):
+                if grid[idx + 1] - grid[idx] >= 0.25:
+                    windows.append((grid[idx], grid[idx + 1]))
+    except Exception:
+        windows = []
+
+    if len(windows) < 2:
+        step = 2.0 if filter_level == "strict" else 1.5
+        t_cur = 0.0
+        windows = []
+        while t_cur < total_dur - 0.15:
+            t_next = min(total_dur, t_cur + step)
+            windows.append((t_cur, t_next))
+            t_cur = t_next
+
+    # 24 Major / Minor chord templates
+    maj_base = np.array([1.0, 0, 0, 0, 0.85, 0, 0, 0.9, 0, 0, 0, 0], dtype=float)
+    min_base = np.array([1.0, 0, 0, 0.85, 0, 0, 0, 0.9, 0, 0, 0, 0], dtype=float)
+    templates: list[tuple[int, tuple[int, int, int], np.ndarray]] = []
+    for root in range(12):
+        maj_t = np.roll(maj_base, root)
+        min_t = np.roll(min_base, root)
+        templates.append((root, (0, 4, 7), maj_t / np.linalg.norm(maj_t)))
+        templates.append((root, (0, 3, 7), min_t / np.linalg.norm(min_t)))
+
+    raw_chords: list[tuple[float, float, int, tuple[int, int, int]]] = []
+    prev_idx: int | None = None
+    frame_times = librosa.frames_to_time(np.arange(chroma.shape[1]), sr=sr, hop_length=hop_length)
+
+    for t0, t1 in windows:
+        mask = (frame_times >= t0) & (frame_times < t1)
+        if not np.any(mask):
+            continue
+        win_rms = float(np.mean(rms[mask[: len(rms)]])) if len(rms) >= len(mask) else float(np.mean(rms))
+        if win_rms < 0.008:
+            prev_idx = None
+            continue
+        vec = np.mean(chroma[:, mask], axis=1)
+        norm = float(np.linalg.norm(vec))
+        if norm < 1e-6:
+            continue
+        vec = vec / norm
+
+        best_idx = 0
+        best_score = -1.0
+        for c_idx, (_, _, tmpl) in enumerate(templates):
+            score = float(np.dot(vec, tmpl)) + (0.04 if c_idx == prev_idx else 0.0)
+            if score > best_score:
+                best_score = score
+                best_idx = c_idx
+
+        prev_idx = best_idx
+        root_pc, intervals, _ = templates[best_idx]
+        if (
+            raw_chords
+            and raw_chords[-1][2] == root_pc
+            and raw_chords[-1][3] == intervals
+            and abs(raw_chords[-1][1] - t0) < 0.05
+            and (t1 - raw_chords[-1][0]) <= 4.0
+        ):
+            old_t0, _, _, _ = raw_chords[-1]
+            raw_chords[-1] = (old_t0, t1, root_pc, intervals)
+        else:
+            raw_chords.append((t0, t1, root_pc, intervals))
+
+    # Voice chords cleanly inside C3-B3 (MIDI 48-59)
+    lh_notes: list[pretty_midi.Note] = []
+    for t0, t1, root_pc, intervals in raw_chords:
+        end_t = max(t0 + 0.15, t1 - 0.04)
+        pitches = sorted(48 + ((root_pc + iv) % 12) for iv in intervals)
+        for p in pitches:
+            lh_notes.append(pretty_midi.Note(velocity=62, pitch=p, start=float(t0), end=float(end_t)))
+    return lh_notes
+
+
 def transcribe_with_transkun(wav_path: Path, raw_midi_path: Path, ffmpeg_exe: str) -> pretty_midi.PrettyMIDI:
     env = _utf8_env()
     ffmpeg_dir = str(Path(ffmpeg_exe).parent)
@@ -492,7 +767,7 @@ def transcribe_file(
             raise ValueError("กรุณาระบุไฟล์หรือลิงก์ที่ต้องการแกะโน้ต")
 
         emit(12, "ffmpeg", "กำลังดึงเสียงจากไฟล์ด้วย FFmpeg...")
-        is_full = mode == "full"
+        is_full = mode in ("full", "piano_cover")
         use_stereo = is_full or engine == "transkun"
         extracted_wav = job_tmp / "audio_input.wav"
         extract_audio_ffmpeg(
@@ -505,40 +780,64 @@ def transcribe_file(
             end_sec=end_sec,
         )
 
-        target_wav = extracted_wav
-        if is_full:
-            emit(25, "demucs", "กำลังแยกแทร็กเปียโนออกจากเสียงร้อง/กลองด้วย Demucs (CPU)...")
+        if mode == "piano_cover":
+            emit(20, "demucs", "กำลังแยกเสียงร้องและดนตรีประกอบด้วย Demucs 4-stem (htdemucs CPU)...")
             demucs_out = job_tmp / "demucs_out"
             demucs_out.mkdir(parents=True, exist_ok=True)
-            target_wav = separate_piano_demucs(extracted_wav, demucs_out, stem_mode=stem_mode)
-            emit(65, "demucs", "แยกแทร็กเปียโนสำเร็จ กำลังเตรียมแกะโน้ต...")
-        else:
-            emit(35, "prepare", "เตรียมไฟล์เสียงเปียโนเดี่ยวเรียบร้อย กำลังโหลดโมเดลแกะโน้ต...")
+            vocals_wav, bass_wav, other_wav = separate_cover_demucs(extracted_wav, demucs_out)
 
-        if engine == "transkun":
-            emit(70, "transkun", "กำลังแกะโน้ตด้วย Transkun (เปียโนเฉพาะทาง CPU)...")
-            midi_data = transcribe_with_transkun(target_wav, job_tmp / "transkun_raw.mid", ffmpeg_exe)
-        else:
-            emit(70, "basic_pitch", "กำลังแกะโน้ตเป็นไฟล์ MIDI ด้วย basic-pitch (ONNX CPU)...")
-            from basic_pitch.inference import Model, predict
+            emit(60, "melody", "กำลังแกะเมโลดี้เสียงร้องเป็นมือขวา (ทีละ 1 โน้ต)...")
+            rh_notes = extract_vocal_melody_notes(vocals_wav, filter_level=filter_level)
 
-            onnx_path = find_onnx_model_path()
-            model = Model(str(onnx_path))
-            _, midi_data, _ = predict(
-                str(target_wav),
-                model_or_model_path=model,
-                onset_threshold=0.60,
-                frame_threshold=0.45,
-                minimum_note_length=120.0,
-                minimum_frequency=27.5,
-                maximum_frequency=4186.0,
-                multiple_pitch_bends=False,
+            emit(80, "chords", "กำลังวิเคราะห์คอร์ดดนตรีประกอบเป็นมือซ้าย (C3–B3)...")
+            lh_notes = extract_accomp_chord_notes(bass_wav, other_wav, filter_level=filter_level)
+
+            clean_midi = pretty_midi.PrettyMIDI(initial_tempo=120)
+            rh_inst = pretty_midi.Instrument(program=0, name="Right Hand")
+            lh_inst = pretty_midi.Instrument(program=0, name="Left Hand")
+            rh_inst.notes = rh_notes
+            lh_inst.notes = lh_notes
+            clean_midi.instruments.extend([rh_inst, lh_inst])
+            note_count = len(rh_notes) + len(lh_notes)
+            duration = round(float(clean_midi.get_end_time()), 2) if note_count > 0 else 0.0
+            final_engine = "piano_cover"
+        else:
+            target_wav = extracted_wav
+            if is_full:
+                emit(25, "demucs", "กำลังแยกแทร็กเปียโนออกจากเสียงร้อง/กลองด้วย Demucs (CPU)...")
+                demucs_out = job_tmp / "demucs_out"
+                demucs_out.mkdir(parents=True, exist_ok=True)
+                target_wav = separate_piano_demucs(extracted_wav, demucs_out, stem_mode=stem_mode)
+                emit(65, "demucs", "แยกแทร็กเปียโนสำเร็จ กำลังเตรียมแกะโน้ต...")
+            else:
+                emit(35, "prepare", "เตรียมไฟล์เสียงเปียโนเดี่ยวเรียบร้อย กำลังโหลดโมเดลแกะโน้ต...")
+
+            if engine == "transkun":
+                emit(70, "transkun", "กำลังแกะโน้ตด้วย Transkun (เปียโนเฉพาะทาง CPU)...")
+                midi_data = transcribe_with_transkun(target_wav, job_tmp / "transkun_raw.mid", ffmpeg_exe)
+            else:
+                emit(70, "basic_pitch", "กำลังแกะโน้ตเป็นไฟล์ MIDI ด้วย basic-pitch (ONNX CPU)...")
+                from basic_pitch.inference import Model, predict
+
+                onnx_path = find_onnx_model_path()
+                model = Model(str(onnx_path))
+                _, midi_data, _ = predict(
+                    str(target_wav),
+                    model_or_model_path=model,
+                    onset_threshold=0.60,
+                    frame_threshold=0.45,
+                    minimum_note_length=120.0,
+                    minimum_frequency=27.5,
+                    maximum_frequency=4186.0,
+                    multiple_pitch_bends=False,
+                )
+
+            emit(90, "postprocess", "กำลังกรองโน้ตขยะ จัดแยกมือซ้าย/ขวา และบันทึกไฟล์ MIDI...")
+            clean_midi, duration, note_count = split_two_hands_midi(
+                midi_data, split_pitch=split_pitch, filter_level=filter_level
             )
+            final_engine = engine
 
-        emit(90, "postprocess", "กำลังกรองโน้ตขยะ จัดแยกมือซ้าย/ขวา และบันทึกไฟล์ MIDI...")
-        clean_midi, duration, note_count = split_two_hands_midi(
-            midi_data, split_pitch=split_pitch, filter_level=filter_level
-        )
         if note_count == 0:
             raise RuntimeError("ไม่พบโน้ตเปียโนในไฟล์นี้ ลองเปลี่ยนโหมดหรือตรวจสอบระดับเสียงในคลิป")
 
@@ -557,7 +856,7 @@ def transcribe_file(
             "duration": duration,
             "noteCount": note_count,
             "mode": mode,
-            "engine": engine,
+            "engine": final_engine,
             "filterLevel": filter_level,
             "addedAt": datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
@@ -575,7 +874,7 @@ def main() -> int:
     parser.add_argument("--title", default="", help="Song title")
     parser.add_argument("--artist", default="", help="Artist or notes")
     parser.add_argument("--difficulty", default="ปานกลาง", help="Difficulty label")
-    parser.add_argument("--mode", choices=["solo", "full"], default="solo")
+    parser.add_argument("--mode", choices=["solo", "full", "piano_cover"], default="solo")
     parser.add_argument("--split-pitch", type=int, default=60)
     parser.add_argument("--start-time", default="", help="Optional start time (e.g. 0:30)")
     parser.add_argument("--end-time", default="", help="Optional end time (e.g. 1:45)")
