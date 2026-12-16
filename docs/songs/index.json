@@ -1,6 +1,19 @@
 {
   "songs": [
     {
+      "id": "three-man-down-city-piano-tutorial-aa5e9e",
+      "title": "Three Man Down - ข้างกัน (City) | Piano Tutorial",
+      "artist": "Piano Homemade",
+      "difficulty": "ปานกลาง",
+      "file": "songs/three-man-down-city-piano-tutorial-aa5e9e.mid",
+      "duration": 292.63,
+      "noteCount": 1429,
+      "mode": "solo",
+      "engine": "basic_pitch",
+      "filterLevel": "normal",
+      "addedAt": "2026-12-17 02:28"
+    },
+    {
       "id": "three-man-down-x-torsaksit-piano-i-l-1d1219",
       "title": "ชาตินี้ | กิต THREE MAN DOWN  x TorSaksit (Piano & i Live)",
       "artist": "TorBright Channel",
