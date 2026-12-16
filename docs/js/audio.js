@@ -55,7 +55,7 @@ export class PianoAudio {
   initInstruments() {
     if (this.fallbackSynth || typeof window.Tone === 'undefined') return;
     const Tone = window.Tone;
-    Tone.context.lookAhead = 0.02;
+    Tone.context.lookAhead = 0.015;
 
     this.limiter = new Tone.Limiter(-2).toDestination();
     this.compressor = new Tone.Compressor({
@@ -149,6 +149,31 @@ export class PianoAudio {
     }
   }
 
+  isAudioClockRunning() {
+    return Boolean(window.Tone && window.Tone.context && window.Tone.context.state === 'running');
+  }
+
+  getNow() {
+    if (this.isAudioClockRunning()) {
+      return window.Tone.immediate();
+    }
+    return performance.now() / 1000;
+  }
+
+  scheduleSongNote(midi, velocity = 0.8, audioStartTime = null, durationSec = 0.25) {
+    if (this.songMuted) return;
+    const inst = this._getInstrument();
+    if (!inst) return;
+    const now = this.getNow();
+    const start = audioStartTime === null ? now + 0.005 : Math.max(now + 0.005, audioStartTime);
+    const dur = Math.max(0.05, durationSec);
+    const vel = Math.max(0.12, Math.min(0.75, velocity * 0.78));
+    const noteName = midiToNoteName(midi, 'en', true);
+    try {
+      inst.triggerAttackRelease(noteName, dur, start, vel);
+    } catch (_) {}
+  }
+
   triggerShortSongNote(midi, velocity = 0.8, durationSec = 0.08) {
     if (!this.unlocked) {
       this.unlock();
@@ -209,22 +234,24 @@ export class PianoAudio {
     this.activeSongNotes.clear();
     this.activeUserNotes.clear();
     this.sustainedNotes.clear();
+    const now = this.isAudioClockRunning() ? window.Tone.immediate() : undefined;
     try {
-      this.sampler?.releaseAll();
+      this.sampler?.releaseAll(now);
     } catch (_) {}
     try {
-      this.fallbackSynth?.releaseAll();
+      this.fallbackSynth?.releaseAll(now);
     } catch (_) {}
   }
 
   releaseAllSongNotes() {
     if (this.activeUserNotes.size === 0 && this.sustainedNotes.size === 0) {
       this.activeSongNotes.clear();
+      const now = this.isAudioClockRunning() ? window.Tone.immediate() : undefined;
       try {
-        this.sampler?.releaseAll();
+        this.sampler?.releaseAll(now);
       } catch (_) {}
       try {
-        this.fallbackSynth?.releaseAll();
+        this.fallbackSynth?.releaseAll(now);
       } catch (_) {}
       return;
     }

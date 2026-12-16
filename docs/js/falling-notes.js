@@ -50,10 +50,15 @@ export class FallingNotesController {
     this.loopA = null;
     this.loopB = null;
 
-    // Runtime tracking
-    this.lastFrameTs = 0;
-    this.triggeredIds = new Set();
-    this.activeSongNoteIds = new Set();
+    // Hardware AudioContext clock & 100ms lookahead scheduler state
+    this.anchorSongTime = 0;
+    this.anchorAudioTime = 0;
+    this.anchorUseAudioClock = false;
+    this.scheduleAheadSec = 0.10;
+    this.schedulerTimer = null;
+    this.nextNoteIndex = 0;
+    this.scheduledIds = new Set();
+
     this.waitState = {
       waiting: false,
       clusterIds: [],
@@ -89,9 +94,16 @@ export class FallingNotesController {
     this.btnRestart.addEventListener('click', () => this.seekTo(this.loopA ?? 0));
 
     this.speedSlider.addEventListener('input', () => {
+      const nowSong = this.getPlaybackSongTime();
       const pct = Number(this.speedSlider.value);
       this.speed = pct / 100;
       this.speedValue.textContent = `${pct}%`;
+      if (this.isPlaying && !this.waitState.waiting) {
+        this.audio.releaseAll();
+        this._resyncSchedulerTo(nowSong);
+        this._anchorClock(nowSong);
+        this._scheduleAudio();
+      }
     });
 
     this.seekBar.addEventListener('input', () => {
@@ -141,13 +153,25 @@ export class FallingNotesController {
     this.btnLeftHand.addEventListener('click', () => {
       this.leftHandOn = !this.leftHandOn;
       this.btnLeftHand.classList.toggle('active', this.leftHandOn);
+      const nowSong = this.getPlaybackSongTime();
       this.audio.releaseAll();
+      if (this.isPlaying && !this.waitState.waiting) {
+        this._resyncSchedulerTo(nowSong);
+        this._anchorClock(nowSong);
+        this._scheduleAudio();
+      }
     });
 
     this.btnRightHand.addEventListener('click', () => {
       this.rightHandOn = !this.rightHandOn;
       this.btnRightHand.classList.toggle('active', this.rightHandOn);
+      const nowSong = this.getPlaybackSongTime();
       this.audio.releaseAll();
+      if (this.isPlaying && !this.waitState.waiting) {
+        this._resyncSchedulerTo(nowSong);
+        this._anchorClock(nowSong);
+        this._scheduleAudio();
+      }
     });
 
     this.labelSelect.addEventListener('change', () => {
@@ -313,9 +337,88 @@ export class FallingNotesController {
     this.seekTo(0);
   }
 
-  togglePlay() {
+  _anchorClock(songTime) {
+    this.currentTime = songTime;
+    this.anchorSongTime = songTime;
+    this.anchorAudioTime = this.audio.getNow();
+    this.anchorUseAudioClock = this.audio.isAudioClockRunning();
+  }
+
+  getPlaybackSongTime(clockNow = this.audio.getNow()) {
+    if (!this.isPlaying || this.waitState.waiting) {
+      return this.currentTime;
+    }
+    return this.anchorSongTime + (clockNow - this.anchorAudioTime) * this.speed;
+  }
+
+  _findFirstNoteIndexAt(songTime) {
+    let lo = 0;
+    let hi = this.notes.length;
+    const target = songTime - 0.015;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.notes[mid].time < target) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  _resyncSchedulerTo(songTime) {
+    this.scheduledIds.clear();
+    for (const n of this.notes) {
+      if (n.time < songTime - 0.015) {
+        this.scheduledIds.add(n.id);
+      } else {
+        break;
+      }
+    }
+    this.nextNoteIndex = this._findFirstNoteIndexAt(songTime);
+  }
+
+  _startScheduler() {
+    this._stopScheduler();
+    this.schedulerTimer = setInterval(() => this._scheduleAudio(), 25);
+    this._scheduleAudio();
+  }
+
+  _stopScheduler() {
+    if (this.schedulerTimer !== null) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+  }
+
+  _scheduleAudio() {
+    if (!this.isPlaying || this.waitState.waiting || !this.notes.length) return;
+
+    const clockNow = this.audio.getNow();
+    const songNow = this.getPlaybackSongTime(clockNow);
+    const horizonSong = songNow + this.scheduleAheadSec * this.speed;
+    const hasLoop = this.loopA !== null && this.loopB !== null;
+    const hardStopSong = hasLoop ? Math.min(horizonSong, this.loopB) : horizonSong;
+
+    while (this.nextNoteIndex < this.notes.length) {
+      const n = this.notes[this.nextNoteIndex];
+      if (n.time > hardStopSong) break;
+
+      if (this.waitMode && !this.waitState.completedIds.has(n.id) && this._isHandEnabled(n.hand)) {
+        break;
+      }
+
+      this.nextNoteIndex += 1;
+      if (!this._isHandEnabled(n.hand) || this.scheduledIds.has(n.id)) continue;
+
+      this.scheduledIds.add(n.id);
+      const audioStart = this.anchorAudioTime + (n.time - this.anchorSongTime) / this.speed;
+      const effectiveEnd = hasLoop ? Math.min(n.end, this.loopB) : n.end;
+      const durReal = Math.max(0.05, (effectiveEnd - n.time) / this.speed);
+      this.audio.scheduleSongNote(n.midi, n.velocity, audioStart, durReal);
+    }
+  }
+
+  async togglePlay() {
     if (!this.notes.length) return;
-    this.audio.unlock();
+    await this.audio.unlock();
     if (this.isPlaying) {
       this.pause();
     } else {
@@ -323,36 +426,47 @@ export class FallingNotesController {
         this.seekTo(this.loopA ?? 0);
       }
       this.isPlaying = true;
-      this.lastFrameTs = performance.now();
+      this._anchorClock(this.currentTime);
+      this._resyncSchedulerTo(this.currentTime);
+      this._startScheduler();
       this._updatePlayButton();
     }
   }
 
   pause() {
+    if (this.isPlaying && !this.waitState.waiting) {
+      this.currentTime = Math.min(this.duration, this.getPlaybackSongTime());
+    }
     this.isPlaying = false;
+    this._stopScheduler();
     this.audio.releaseAll();
-    this.activeSongNoteIds.clear();
+    this._resyncSchedulerTo(this.currentTime);
     this._updatePlayButton();
   }
 
   seekTo(timeSec) {
     const clamped = Math.max(0, Math.min(this.duration, timeSec));
-    this.currentTime = clamped;
     this.audio.releaseAll();
-    this.activeSongNoteIds.clear();
-    this.triggeredIds.clear();
     this._clearWaitState();
+    this._anchorClock(clamped);
 
-    // Mark earlier notes as already triggered/completed so seeking doesn't replay old notes
+    this.scheduledIds.clear();
+    this.waitState.completedIds.clear();
     for (const n of this.notes) {
       if (n.time < clamped - 0.015) {
-        this.triggeredIds.add(n.id);
+        this.scheduledIds.add(n.id);
         this.waitState.completedIds.add(n.id);
+      } else {
+        break;
       }
     }
+    this.nextNoteIndex = this._findFirstNoteIndexAt(clamped);
 
     this.seekBar.value = String(clamped);
     this.currentTimeText.textContent = this._formatTime(clamped);
+    if (this.isPlaying) {
+      this._scheduleAudio();
+    }
   }
 
   handleUserNoteOn(midi) {
@@ -372,6 +486,10 @@ export class FallingNotesController {
     // All notes in cluster pressed!
     this.waitState.clusterIds.forEach((id) => this.waitState.completedIds.add(id));
     this._clearWaitState();
+    if (this.isPlaying) {
+      this._anchorClock(this.currentTime);
+      this._scheduleAudio();
+    }
   }
 
   _clearWaitState() {
@@ -413,14 +531,13 @@ export class FallingNotesController {
     return `${m}:${String(rem).padStart(2, '0')}`;
   }
 
-  tick(nowTs) {
-    if (!this.lastFrameTs) this.lastFrameTs = nowTs;
-    const dt = Math.min(0.25, (nowTs - this.lastFrameTs) / 1000);
-    this.lastFrameTs = nowTs;
-
+  tick(_nowTs) {
     if (this.isPlaying && !this.waitState.waiting) {
-      const prevTime = this.currentTime;
-      this.currentTime += dt * this.speed;
+      if (this.anchorUseAudioClock !== this.audio.isAudioClockRunning()) {
+        this._anchorClock(this.currentTime);
+      }
+
+      this.currentTime = this.getPlaybackSongTime();
 
       // A-B Loop check
       if (this.loopA !== null && this.loopB !== null && this.currentTime >= this.loopB) {
@@ -440,6 +557,14 @@ export class FallingNotesController {
           this.waitState.requiredMidis = new Set(nextCluster.map((n) => n.midi));
           this.waitState.satisfiedMidis = new Set();
 
+          // Play cluster cue once if not yet scheduled
+          for (const n of nextCluster) {
+            if (!this.scheduledIds.has(n.id)) {
+              this.scheduledIds.add(n.id);
+              this.audio.scheduleSongNote(n.midi, n.velocity, null, Math.max(0.08, n.duration / this.speed));
+            }
+          }
+
           // Forgiveness: if user is already holding the key right as it hits the line
           for (const m of this.waitState.requiredMidis) {
             if (this.keyboard.userPressed.has(m)) {
@@ -457,7 +582,6 @@ export class FallingNotesController {
         }
       }
 
-      this._processAudioEvents(prevTime);
       this.seekBar.value = String(this.currentTime);
       this.currentTimeText.textContent = this._formatTime(this.currentTime);
     }
@@ -482,32 +606,6 @@ export class FallingNotesController {
       }
     }
     return cluster;
-  }
-
-  _processAudioEvents(prevTime = this.currentTime) {
-    const t = this.currentTime;
-
-    // Pass 1: Release finished notes first
-    for (const n of this.notes) {
-      if (this.activeSongNoteIds.has(n.id) && n.end <= t) {
-        this.activeSongNoteIds.delete(n.id);
-        this.audio.noteOff(n.midi, 'song');
-      }
-    }
-
-    // Pass 2: Trigger newly started notes (each note ID triggered once)
-    for (const n of this.notes) {
-      if (!this._isHandEnabled(n.hand)) continue;
-      if (!this.triggeredIds.has(n.id) && n.time <= t && n.end > prevTime) {
-        this.triggeredIds.add(n.id);
-        if (n.end > t) {
-          this.activeSongNoteIds.add(n.id);
-          this.audio.noteOn(n.midi, n.velocity, 'song');
-        } else {
-          this.audio.triggerShortSongNote(n.midi, n.velocity, Math.max(0.06, n.duration));
-        }
-      }
-    }
   }
 
   _renderFrame() {
