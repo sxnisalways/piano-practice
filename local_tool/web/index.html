@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>โปรแกรมแกะคลิปเปียโนเป็น MIDI (Local Tool)</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131b31;
+      --panel2: #1a2542;
+      --border: #2a375c;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #fb7185;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Sarabun", "Noto Sans Thai", "Segoe UI", sans-serif;
+      padding: 20px;
+    }
+    .container {
+      max-width: 1020px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 20px;
+    }
+    .title { font-size: 20px; font-weight: 800; margin: 0; }
+    .subtitle { font-size: 13px; color: var(--muted); margin-top: 4px; }
+    .header-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 860px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card h2 {
+      margin: 0;
+      font-size: 16px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dropzone {
+      border: 2px dashed #3b4f82;
+      background: rgba(15, 23, 42, 0.7);
+      border-radius: 12px;
+      padding: 26px 16px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.1);
+    }
+    .dropzone strong { display: block; font-size: 15px; margin-bottom: 6px; }
+    .dropzone span { font-size: 12px; color: var(--muted); }
+    .file-pill {
+      display: inline-block;
+      margin-top: 10px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.15);
+      color: #7dd3fc;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .mode-cards {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .mode-card {
+      border: 1.5px solid var(--border);
+      background: var(--panel2);
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .mode-card.active {
+      border-color: var(--accent);
+      background: rgba(14, 165, 233, 0.14);
+    }
+    .mode-card input { display: none; }
+    .mode-card .m-title { font-weight: 700; font-size: 13px; }
+    .mode-card .m-desc { font-size: 11px; color: var(--muted); line-height: 1.35; }
+    .form-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    input[type="text"], select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 13px;
+      outline: none;
+      font-family: inherit;
+    }
+    .btn {
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+      color: var(--text);
+      background: var(--panel2);
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #0ea5e9, #0284c7);
+      border-color: #38bdf8;
+      color: #fff;
+    }
+    .btn-publish {
+      background: linear-gradient(135deg, #10b981, #059669);
+      border-color: #34d399;
+      color: #fff;
+    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .progress-wrap {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .progress-wrap.visible { display: flex; }
+    .bar-bg {
+      height: 10px;
+      background: #1e293b;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #34d399);
+      transition: width 0.25s ease;
+    }
+    .progress-msg { font-size: 13px; font-weight: 600; }
+    .log-box {
+      max-height: 110px;
+      overflow-y: auto;
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      background: #070b14;
+      padding: 8px;
+      border-radius: 6px;
+      white-space: pre-wrap;
+    }
+    .song-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 430px;
+      overflow-y: auto;
+    }
+    .song-item {
+      background: var(--panel2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .song-meta { min-width: 0; }
+    .song-name { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .song-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .btn-del {
+      background: rgba(251, 113, 133, 0.14);
+      border-color: rgba(251, 113, 133, 0.4);
+      color: #fecdd3;
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+    .status-line {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .badge-ok { color: #86efac; }
+    .badge-warn { color: #fde68a; }
+    .toast {
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      display: none;
+    }
+    .toast.show { display: block; }
+    .toast.ok { background: rgba(34,197,94,0.16); border: 1px solid rgba(34,197,94,0.45); color: #bbf7d0; }
+    .toast.err { background: rgba(251,113,133,0.16); border: 1px solid rgba(251,113,133,0.45); color: #fecdd3; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div>
+        <h1 class="title">🎹 โปรแกรมแกะคลิปเปียโนเป็น MIDI (Local Tool)</h1>
+        <div class="subtitle">แปลงคลิปวิดีโอ/เสียงเป็นแท่งโน้ตตก (docs/songs/) แล้วส่งขึ้น GitHub Pages เพื่อซ้อมบน iPad</div>
+      </div>
+      <div class="header-actions">
+        <a class="btn" href="/preview/" target="_blank">👀 ทดลองเปิดหน้าเว็บซ้อม</a>
+        <button id="btnPublish" class="btn btn-publish" type="button">🚀 ส่งเพลงขึ้น GitHub (อัปเดต iPad)</button>
+      </div>
+    </header>
+
+    <div id="statusLine" class="status-line">กำลังตรวจสอบเครื่องมือในเครื่อง...</div>
+    <div id="toastBox" class="toast"></div>
+
+    <div class="grid">
+      <!-- Left: Upload & Transcribe -->
+      <section class="card">
+        <h2>1. เลือกคลิปหรือไฟล์เสียง</h2>
+
+        <div id="dropzone" class="dropzone">
+          <strong>ลากไฟล์คลิป/เสียงมาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</strong>
+          <span>รองรับ .mp4, .mov, .mp3, .wav, .m4a</span>
+          <div id="selectedFilePill" class="file-pill" style="display:none;"></div>
+          <input id="fileInput" type="file" accept=".mp4,.mov,.mp3,.wav,.m4a" hidden />
+        </div>
+
+        <div class="mode-cards">
+          <label class="mode-card active" id="cardSolo">
+            <input type="radio" name="mode" value="solo" checked />
+            <span class="m-title">🎹 เปียโนเดี่ยว (เร็ว)</span>
+            <span class="m-desc">ใช้ basic-pitch (ONNX CPU) เหมาะกับคลิปที่เล่นเปียโนล้วน เร็วและกิน RAM น้อย</span>
+          </label>
+          <label class="mode-card" id="cardFull">
+            <input type="radio" name="mode" value="full" />
+            <span class="m-title">🎶 เพลงเต็ม (มีร้อง/กลอง)</span>
+            <span class="m-desc">แยกแทร็กด้วย Demucs (CPU) ก่อนแกะโน้ต ใช้เวลานานขึ้นเล็กน้อย</span>
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label class="field">
+            ชื่อเพลง
+            <input id="titleInput" type="text" placeholder="เช่น Canon in D" />
+          </label>
+          <label class="field">
+            ศิลปิน / หมายเหตุ
+            <input id="artistInput" type="text" placeholder="เช่น Cover / ชื่อศิลปิน" />
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label class="field">
+            ระดับความยาก
+            <select id="difficultySelect">
+              <option value="ง่าย">ง่าย</option>
+              <option value="ปานกลาง" selected>ปานกลาง</option>
+              <option value="ยาก">ยาก</option>
+            </select>
+          </label>
+          <label class="field">
+            จุดแบ่งมือซ้าย/ขวา
+            <select id="splitSelect">
+              <option value="55">G3 (โน้ตต่ำกว่า G3 เป็นมือซ้าย)</option>
+              <option value="60" selected>C4 (มาตรฐาน — ต่ำกว่า C4 เป็นมือซ้าย)</option>
+              <option value="65">F4 (โน้ตต่ำกว่า F4 เป็นมือซ้าย)</option>
+            </select>
+          </label>
+        </div>
+
+        <button id="btnStart" class="btn btn-primary" type="button">✨ เริ่มแกะโน้ตเป็นไฟล์ MIDI</button>
+
+        <div id="progressWrap" class="progress-wrap">
+          <div class="progress-msg" id="progressMsg">กำลังเตรียมการ...</div>
+          <div class="bar-bg"><div class="bar-fill" id="progressFill"></div></div>
+          <div class="log-box" id="logBox"></div>
+        </div>
+      </section>
+
+      <!-- Right: Song Library -->
+      <section class="card">
+        <h2>2. คลังเพลงบนเว็บ (<span id="songCount">0</span> เพลง)</h2>
+        <div id="songList" class="song-list">กำลังโหลด...</div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const dropzone = document.getElementById('dropzone');
+    const fileInput = document.getElementById('fileInput');
+    const selectedFilePill = document.getElementById('selectedFilePill');
+    const titleInput = document.getElementById('titleInput');
+    const artistInput = document.getElementById('artistInput');
+    const difficultySelect = document.getElementById('difficultySelect');
+    const splitSelect = document.getElementById('splitSelect');
+    const btnStart = document.getElementById('btnStart');
+    const btnPublish = document.getElementById('btnPublish');
+    const progressWrap = document.getElementById('progressWrap');
+    const progressMsg = document.getElementById('progressMsg');
+    const progressFill = document.getElementById('progressFill');
+    const logBox = document.getElementById('logBox');
+    const songListEl = document.getElementById('songList');
+    const songCountEl = document.getElementById('songCount');
+    const statusLine = document.getElementById('statusLine');
+    const toastBox = document.getElementById('toastBox');
+
+    let selectedFile = null;
+    let pollTimer = null;
+
+    function showToast(msg, ok = true) {
+      toastBox.textContent = msg;
+      toastBox.className = `toast show ${ok ? 'ok' : 'err'}`;
+    }
+
+    document.querySelectorAll('input[name="mode"]').forEach((radio) => {
+      radio.addEventListener('change', () => {
+        document.getElementById('cardSolo').classList.toggle('active', radio.value === 'solo' && radio.checked);
+        document.getElementById('cardFull').classList.toggle('active', radio.value === 'full' && radio.checked);
+      });
+    });
+
+    function setFile(file) {
+      if (!file) return;
+      selectedFile = file;
+      selectedFilePill.style.display = 'inline-block';
+      selectedFilePill.textContent = `${file.name} (${(file.size / (1024 * 1024)).toFixed(1)} MB)`;
+      if (!titleInput.value.trim()) {
+        titleInput.value = file.name.replace(/\.[^/.]+$/, '');
+      }
+    }
+
+    dropzone.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', (e) => setFile(e.target.files[0]));
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      if (e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]);
+    });
+
+    async function loadStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        const ff = data.ffmpeg ? '<span class="badge-ok">✓ FFmpeg พร้อม</span>' : '<span class="badge-warn">⚠ ไม่พบ FFmpeg</span>';
+        const git = data.git?.remote
+          ? `<span class="badge-ok">✓ Git พร้อมส่ง (${data.git.remoteUrl})</span>`
+          : '<span class="badge-warn">⚠ ยังไม่ได้ผูก GitHub Remote (ดูวิธีใน README.md)</span>';
+        statusLine.innerHTML = `${ff} | ${git}`;
+      } catch (_) {}
+    }
+
+    async function loadSongs() {
+      const res = await fetch('/api/songs');
+      const data = await res.json();
+      const songs = data.songs || [];
+      songCountEl.textContent = songs.length;
+
+      if (!songs.length) {
+        songListEl.innerHTML = '<div style="color:#94a3b8;font-size:13px;">ยังไม่มีเพลงในคลัง</div>';
+        return;
+      }
+
+      songListEl.innerHTML = '';
+      songs.forEach((s) => {
+        const item = document.createElement('div');
+        item.className = 'song-item';
+        const dur = s.duration ? `${Math.round(s.duration)} วิ` : '-';
+        const notes = s.noteCount ? `${s.noteCount} โน้ต` : '';
+        item.innerHTML = `
+          <div class="song-meta">
+            <div class="song-name">${s.title}</div>
+            <div class="song-sub">${s.artist || 'ไม่มีชื่อศิลปิน'} • ${s.difficulty || ''} • ${dur} ${notes ? '• ' + notes : ''}</div>
+          </div>
+          <button class="btn btn-del" type="button">ลบ</button>
+        `;
+        item.querySelector('.btn-del').addEventListener('click', async () => {
+          if (!confirm(`ต้องการลบเพลง "${s.title}" ออกจากคลังหรือไม่?`)) return;
+          await fetch(`/api/songs/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+          loadSongs();
+        });
+        songListEl.appendChild(item);
+      });
+    }
+
+    btnStart.addEventListener('click', async () => {
+      if (!selectedFile) {
+        showToast('กรุณาเลือกไฟล์คลิปหรือไฟล์เสียงก่อนครับ', false);
+        return;
+      }
+      const mode = document.querySelector('input[name="mode"]:checked').value;
+      const fd = new FormData();
+      fd.append('file', selectedFile);
+      fd.append('title', titleInput.value.trim() || selectedFile.name);
+      fd.append('artist', artistInput.value.trim());
+      fd.append('difficulty', difficultySelect.value);
+      fd.append('mode', mode);
+      fd.append('split_pitch', splitSelect.value);
+
+      btnStart.disabled = true;
+      progressWrap.classList.add('visible');
+      progressFill.style.width = '5%';
+      progressMsg.textContent = 'กำลังอัปโหลดไฟล์เข้าเครื่อง...';
+      logBox.textContent = '';
+
+      try {
+        const res = await fetch('/api/transcribe', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'อัปโหลดไม่สำเร็จ');
+
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(async () => {
+          const jr = await fetch(`/api/jobs/${data.jobId}`);
+          const job = await jr.json();
+          progressFill.style.width = `${job.progress || 0}%`;
+          progressMsg.textContent = job.message || '';
+          logBox.textContent = (job.logs || []).join('\n');
+          logBox.scrollTop = logBox.scrollHeight;
+
+          if (job.status === 'done') {
+            clearInterval(pollTimer);
+            btnStart.disabled = false;
+            showToast(job.message || 'แกะโน้ตสำเร็จ!', true);
+            loadSongs();
+          } else if (job.status === 'error') {
+            clearInterval(pollTimer);
+            btnStart.disabled = false;
+            showToast(job.message || 'เกิดข้อผิดพลาด', false);
+          }
+        }, 1200);
+      } catch (err) {
+        btnStart.disabled = false;
+        showToast(err.message, false);
+      }
+    });
+
+    btnPublish.addEventListener('click', async () => {
+      btnPublish.disabled = true;
+      btnPublish.textContent = '⏳ กำลังส่งขึ้น GitHub...';
+      try {
+        const res = await fetch('/api/publish', { method: 'POST' });
+        const data = await res.json();
+        showToast(data.message, Boolean(data.ok));
+      } catch (err) {
+        showToast('เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ', false);
+      } finally {
+        btnPublish.disabled = false;
+        btnPublish.textContent = '🚀 ส่งเพลงขึ้น GitHub (อัปเดต iPad)';
+      }
+    });
+
+    loadStatus();
+    loadSongs();
+  </script>
+</body>
+</html>

@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ซ้อมเปียโน" />
+  <meta name="theme-color" content="#0b1020" />
+  <title>ซ้อมเปียโน — Falling Notes &amp; คอร์ด</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="stylesheet" href="css/style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/tone@14.7.77/build/Tone.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tonejs/midi@2.0.28/build/Midi.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-icon">🎹</span>
+          <span class="brand-title">ซ้อมเปียโน</span>
+        </div>
+        <nav class="mode-tabs" role="tablist" aria-label="โหมดการฝึก">
+          <button id="tabFalling" class="mode-tab active" data-mode="falling" type="button">
+            แท่งโน้ตตก
+          </button>
+          <button id="tabChords" class="mode-tab" data-mode="chords" type="button">
+            ฝึกคอร์ด
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btnAudioUnlock" class="status-pill audio-pill" type="button" title="แตะเพื่อเปิดเสียง Grand Piano">
+          <span class="dot"></span>
+          <span id="audioStatusText">แตะเปิดเสียง</span>
+        </button>
+        <div id="midiBadge" class="status-pill midi-pill" title="สถานะคีย์บอร์ด MIDI">
+          <span class="dot"></span>
+          <span id="midiStatusText">MIDI: รอเชื่อมต่อ</span>
+        </div>
+        <label class="range-select-wrap" title="จำนวนลิ่มคีย์บอร์ด">
+          <select id="keyRangeSelect" class="compact-select">
+            <option value="49">49 คีย์</option>
+            <option value="61" selected>61 คีย์</option>
+            <option value="88">88 คีย์</option>
+          </select>
+        </label>
+      </div>
+    </header>
+
+    <!-- Mode 1: Falling Notes -->
+    <section id="fallingPanel" class="mode-panel active">
+      <div class="toolbar">
+        <div class="toolbar-group song-group">
+          <select id="songSelect" class="song-select" aria-label="เลือกเพลง">
+            <option value="">กำลังโหลดรายชื่อเพลง...</option>
+          </select>
+          <button id="btnRefreshSongs" class="btn-icon" type="button" title="รีเฟรชรายชื่อเพลง">🔄</button>
+          <label class="btn-secondary file-btn" title="เปิดไฟล์ .mid จากเครื่อง">
+            📂 เปิด .mid
+            <input id="localMidiInput" type="file" accept=".mid,.midi" hidden />
+          </label>
+        </div>
+
+        <div class="toolbar-group transport-group">
+          <button id="btnPlayPause" class="btn-primary" type="button">▶ เล่น</button>
+          <button id="btnRestart" class="btn-secondary" type="button" title="เริ่มเพลงใหม่">⏮</button>
+          <div class="speed-control">
+            <span class="ctrl-label">ความเร็ว</span>
+            <input id="speedSlider" type="range" min="25" max="150" step="5" value="100" />
+            <span id="speedValue" class="ctrl-value">100%</span>
+          </div>
+        </div>
+
+        <div class="toolbar-group practice-group">
+          <div class="ab-group" title="วนลูปท่อนเพลง A-B">
+            <button id="btnLoopA" class="btn-chip" type="button">A</button>
+            <button id="btnLoopB" class="btn-chip" type="button">B</button>
+            <button id="btnLoopClear" class="btn-chip" type="button" title="ล้างลูป A-B">✕</button>
+          </div>
+
+          <button id="btnWaitMode" class="btn-toggle" type="button" title="หยุดรอจนกว่าจะกดคีย์ถูก">
+            ⏸ Wait Mode
+          </button>
+
+          <button id="btnMuteSong" class="btn-toggle" type="button" title="ปิดเสียงเปียโนอัตโนมัติ (ได้ยินเฉพาะเสียงที่กดเอง)">
+            🔊 เสียงเพลง
+          </button>
+
+          <div class="hand-toggles">
+            <button id="btnLeftHand" class="btn-hand lh active" type="button">ซ้าย</button>
+            <button id="btnRightHand" class="btn-hand rh active" type="button">ขวา</button>
+          </div>
+
+          <label class="label-mode-wrap" title="แสดงชื่อโน้ตบนแท่งที่ตกลงมา">
+            <select id="fallingNoteLabels" class="compact-select">
+              <option value="off">แท่งโน้ต: ไม่แสดงชื่อ</option>
+              <option value="en" selected>แท่งโน้ต: C D E</option>
+              <option value="th">แท่งโน้ต: โด เร มี</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <!-- Seek bar -->
+      <div class="seek-row">
+        <span id="currentTimeText" class="time-text">0:00</span>
+        <div class="seek-wrap">
+          <div id="loopHighlight" class="loop-highlight hidden"></div>
+          <input id="seekBar" type="range" min="0" max="100" step="0.05" value="0" />
+        </div>
+        <span id="totalTimeText" class="time-text">0:00</span>
+      </div>
+
+      <!-- Falling Notes Canvas Area -->
+      <div class="canvas-stage" id="canvasStage">
+        <canvas id="fallingCanvas"></canvas>
+        <div id="waitOverlay" class="wait-overlay hidden">
+          <span class="wait-badge">⏸ รอกดโน้ต: <strong id="waitNotesText">-</strong></span>
+        </div>
+        <div id="songEmptyHint" class="empty-hint hidden">
+          เลือกเพลงจากด้านบน หรือเปิดไฟล์ <code>.mid</code> เพื่อเริ่มซ้อม
+        </div>
+      </div>
+    </section>
+
+    <!-- Mode 2: Chord Trainer -->
+    <section id="chordPanel" class="mode-panel">
+      <div class="chord-deck">
+        <div class="chord-controls-col">
+          <div class="control-row">
+            <span class="row-label">Root</span>
+            <div id="rootButtons" class="pill-grid root-grid"></div>
+          </div>
+
+          <div class="control-row">
+            <span class="row-label">ชนิดคอร์ด</span>
+            <div id="qualityButtons" class="pill-grid quality-grid"></div>
+          </div>
+
+          <div class="control-row">
+            <span class="row-label">คอร์ดประจำคีย์</span>
+            <div class="diatonic-row">
+              <select id="diatonicKeySelect" class="compact-select"></select>
+              <div id="diatonicChords" class="pill-grid diatonic-grid"></div>
+            </div>
+          </div>
+
+          <div class="control-row options-row">
+            <div class="option-block">
+              <span class="row-label">พลิกกลับ (Inversion)</span>
+              <div id="inversionButtons" class="pill-grid"></div>
+            </div>
+            <div class="option-block">
+              <span class="row-label">มือ / เลขนิ้ว</span>
+              <div id="chordHandButtons" class="pill-grid">
+                <button class="pill-btn active" data-hand="R" type="button">มือขวา</button>
+                <button class="pill-btn" data-hand="L" type="button">มือซ้าย</button>
+                <button class="pill-btn" data-hand="both" type="button">สองมือ</button>
+              </div>
+            </div>
+            <div class="option-block">
+              <span class="row-label">ชื่อโน้ต</span>
+              <select id="chordLabelMode" class="compact-select">
+                <option value="en" selected>C D E</option>
+                <option value="th">โด เร มี</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="chord-info-col">
+          <div class="chord-card">
+            <div class="chord-card-header">
+              <div>
+                <div id="chordDisplayTitle" class="chord-title">C Major</div>
+                <div id="chordDisplaySub" class="chord-sub">Root Position • มือขวา</div>
+              </div>
+              <div class="chord-mode-switch">
+                <button id="btnChordPractice" class="pill-btn active" type="button">ฝึกกด</button>
+                <button id="btnChordQuiz" class="pill-btn" type="button">ทดสอบสุ่ม</button>
+              </div>
+            </div>
+
+            <div class="chord-notes-box">
+              <div class="info-line">
+                <span class="info-tag">โน้ต:</span>
+                <span id="chordNotesDisplay" class="info-val">C - E - G (โด - มี - ซอล)</span>
+              </div>
+              <div class="info-line">
+                <span class="info-tag">เลขนิ้ว:</span>
+                <span id="chordFingersDisplay" class="info-val">ขวา: 1 - 3 - 5</span>
+              </div>
+            </div>
+
+            <div id="chordFeedback" class="chord-feedback">
+              แตะคีย์บนเปียโนหรือกดคีย์บอร์ด MIDI ตามตำแหน่งที่ไฮไลต์
+            </div>
+
+            <div class="chord-actions">
+              <button id="btnPlayChord" class="btn-primary" type="button">▶ ฟังพร้อมกัน</button>
+              <button id="btnPlayArp" class="btn-secondary" type="button">🎵 ไล่โน้ต</button>
+              <button id="btnNextQuiz" class="btn-secondary hidden" type="button">🎲 ข้อถัดไป</button>
+              <span id="quizScoreBadge" class="quiz-score hidden">คะแนน: 0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Shared Piano Keyboard -->
+    <footer class="keyboard-dock">
+      <div id="pianoKeyboard" class="piano-keyboard" aria-label="คีย์บอร์ดเปียโน"></div>
+    </footer>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+{
+  "songs": [
+    {
+      "id": "twinkle-star",
+      "title": "Twinkle Twinkle Little Star",
+      "artist": "เพลงตัวอย่าง (ฝึกพื้นฐาน)",
+      "difficulty": "ง่าย",
+      "file": "songs/twinkle-star.mid",
+      "duration": 29.2,
+      "noteCount": 91,
+      "mode": "sample",
+      "addedAt": "2026-12-17"
+    },
+    {
+      "id": "ode-to-joy",
+      "title": "Ode to Joy (Beethoven)",
+      "artist": "เพลงตัวอย่าง",
+      "difficulty": "ง่าย",
+      "file": "songs/ode-to-joy.mid",
+      "duration": 18.17,
+      "noteCount": 60,
+      "mode": "sample",
+      "addedAt": "2026-12-17"
+    },
+    {
+      "id": "canon-in-c",
+      "title": "Canon in C (ฝึก Arpeggio)",
+      "artist": "เพลงตัวอย่าง",
+      "difficulty": "ปานกลาง",
+      "file": "songs/canon-in-c.mid",
+      "duration": 23.34,
+      "noteCount": 96,
+      "mode": "sample",
+      "addedAt": "2026-12-17"
+    }
+  ]
+}

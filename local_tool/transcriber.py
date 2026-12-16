@@ -1,0 +1,295 @@
+"""Audio/Video to 2-Hand Piano MIDI transcriber optimized for CPU & <= 8 GB RAM."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pretty_midi
+import soundfile as sf
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DOCS_DIR = ROOT_DIR / "docs"
+SONGS_DIR = DOCS_DIR / "songs"
+INDEX_PATH = SONGS_DIR / "index.json"
+TMP_DIR = Path(__file__).resolve().parent / "tmp"
+
+
+def emit(progress: int, stage: str, message: str, extra: dict | None = None) -> None:
+    payload = {"progress": progress, "stage": stage, "message": message}
+    if extra:
+        payload.update(extra)
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+def find_ffmpeg() -> str | None:
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    candidates = [
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe",
+        Path("C:/ffmpeg/bin/ffmpeg.exe"),
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    winget_pkgs = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
+    if winget_pkgs.exists():
+        for exe in winget_pkgs.rglob("ffmpeg.exe"):
+            return str(exe)
+    return None
+
+
+def find_onnx_model_path() -> Path:
+    import basic_pitch
+
+    pkg_dir = Path(basic_pitch.__file__).resolve().parent
+    candidates = [
+        pkg_dir / "saved_models" / "icassp_2022" / "nmp.onnx",
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    for found in pkg_dir.rglob("*.onnx"):
+        return found
+    raise FileNotFoundError("ไม่พบไฟล์โมเดล ONNX ของ basic-pitch")
+
+
+def make_safe_slug(title: str) -> str:
+    ascii_part = re.sub(r"[^a-zA-Z0-9]+", "-", title.lower()).strip("-")
+    short_id = uuid.uuid4().hex[:6]
+    if ascii_part:
+        return f"{ascii_part[:36]}-{short_id}"
+    return f"song-{short_id}"
+
+
+def extract_audio_ffmpeg(ffmpeg_exe: str, input_path: Path, wav_path: Path, stereo: bool, sample_rate: int) -> None:
+    channels = "2" if stereo else "1"
+    cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-i",
+        str(input_path),
+        "-vn",
+        "-acodec",
+        "pcm_s16le",
+        "-ac",
+        channels,
+        "-ar",
+        str(sample_rate),
+        str(wav_path),
+    ]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0 or not wav_path.exists():
+        raise RuntimeError(f"FFmpeg แปลงเสียงไม่สำเร็จ: {proc.stderr[-400:]}")
+
+
+def separate_piano_demucs(wav_path: Path, demucs_out_dir: Path) -> Path:
+    cmd = [
+        sys.executable,
+        "-m",
+        "demucs",
+        "-n",
+        "htdemucs_6s",
+        "--device",
+        "cpu",
+        "--segment",
+        "7",
+        "--shifts",
+        "1",
+        "-j",
+        "1",
+        "-o",
+        str(demucs_out_dir),
+        str(wav_path),
+    ]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise RuntimeError(f"Demucs แยกแทร็กไม่สำเร็จ: {proc.stderr[-500:]}")
+
+    stem_dir = demucs_out_dir / "htdemucs_6s" / wav_path.stem
+    piano_wav = stem_dir / "piano.wav"
+    other_wav = stem_dir / "other.wav"
+
+    if not piano_wav.exists():
+        raise FileNotFoundError("ไม่พบไฟล์ piano.wav จาก Demucs")
+
+    data_p, sr = sf.read(str(piano_wav), dtype="float32")
+    rms_p = float(np.sqrt(np.mean(np.square(data_p)))) if data_p.size else 0.0
+
+    # Fallback if piano stem is nearly silent (e.g. synth/EP routed to 'other')
+    if rms_p < 0.003 and other_wav.exists():
+        emit(58, "demucs", "แทร็ก piano เบามาก กำลังรวมแทร็ก other เพื่อเก็บเสียงคีย์บอร์ดให้ครบ...")
+        data_o, _ = sf.read(str(other_wav), dtype="float32")
+        min_len = min(len(data_p), len(data_o))
+        mixed = 0.7 * data_p[:min_len] + 0.7 * data_o[:min_len]
+        mixed_path = stem_dir / "piano_plus_other.wav"
+        sf.write(str(mixed_path), mixed, sr)
+        return mixed_path
+
+    return piano_wav
+
+
+def split_two_hands_midi(raw_midi: pretty_midi.PrettyMIDI, split_pitch: int = 60) -> tuple[pretty_midi.PrettyMIDI, float, int]:
+    out = pretty_midi.PrettyMIDI(initial_tempo=120)
+    rh = pretty_midi.Instrument(program=0, name="Right Hand")
+    lh = pretty_midi.Instrument(program=0, name="Left Hand")
+
+    for inst in raw_midi.instruments:
+        for n in inst.notes:
+            dur = n.end - n.start
+            if dur < 0.05:
+                continue
+            pitch = max(21, min(108, int(n.pitch)))
+            note = pretty_midi.Note(
+                velocity=max(30, min(127, int(n.velocity))),
+                pitch=pitch,
+                start=float(n.start),
+                end=float(n.end),
+            )
+            if pitch >= split_pitch:
+                rh.notes.append(note)
+            else:
+                lh.notes.append(note)
+
+    rh.notes.sort(key=lambda x: (x.start, x.pitch))
+    lh.notes.sort(key=lambda x: (x.start, x.pitch))
+
+    out.instruments.extend([rh, lh])
+    duration = round(float(out.get_end_time()), 2) if (rh.notes or lh.notes) else 0.0
+    total_notes = len(rh.notes) + len(lh.notes)
+    return out, duration, total_notes
+
+
+def update_songs_index(entry: dict) -> None:
+    SONGS_DIR.mkdir(parents=True, exist_ok=True)
+    if INDEX_PATH.exists():
+        data = json.loads(INDEX_PATH.read_text(encoding="utf-8"))
+    else:
+        data = {"songs": []}
+    songs = [s for s in data.get("songs", []) if s.get("id") != entry["id"]]
+    songs.insert(0, entry)
+    data["songs"] = songs
+
+    tmp_index = INDEX_PATH.with_suffix(".json.tmp")
+    tmp_index.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_index.replace(INDEX_PATH)
+
+
+def transcribe_file(
+    input_path: Path,
+    title: str,
+    artist: str = "",
+    difficulty: str = "ปานกลาง",
+    mode: str = "solo",
+    split_pitch: int = 60,
+) -> dict:
+    ffmpeg_exe = find_ffmpeg()
+    if not ffmpeg_exe:
+        raise RuntimeError("ไม่พบ FFmpeg ในเครื่อง กรุณารัน setup.bat เพื่อติดตั้ง")
+
+    TMP_DIR.mkdir(parents=True, exist_ok=True)
+    job_tmp = TMP_DIR / f"job_{uuid.uuid4().hex[:8]}"
+    job_tmp.mkdir(parents=True, exist_ok=True)
+
+    try:
+        emit(10, "ffmpeg", "กำลังดึงเสียงจากไฟล์ด้วย FFmpeg...")
+        is_full = mode == "full"
+        extracted_wav = job_tmp / "audio_input.wav"
+        extract_audio_ffmpeg(
+            ffmpeg_exe=ffmpeg_exe,
+            input_path=input_path,
+            wav_path=extracted_wav,
+            stereo=is_full,
+            sample_rate=44100 if is_full else 22050,
+        )
+
+        target_wav = extracted_wav
+        if is_full:
+            emit(25, "demucs", "กำลังแยกแทร็กเปียโนออกจากเสียงร้อง/กลองด้วย Demucs (CPU)...")
+            demucs_out = job_tmp / "demucs_out"
+            demucs_out.mkdir(parents=True, exist_ok=True)
+            target_wav = separate_piano_demucs(extracted_wav, demucs_out)
+            emit(65, "demucs", "แยกแทร็กเปียโนสำเร็จ กำลังเตรียมแกะโน้ต...")
+        else:
+            emit(35, "prepare", "เตรียมไฟล์เสียงเปียโนเดี่ยวเรียบร้อย กำลังโหลดโมเดลแกะโน้ต...")
+
+        emit(70, "basic_pitch", "กำลังแกะโน้ตเป็นไฟล์ MIDI ด้วย basic-pitch (ONNX CPU)...")
+        from basic_pitch.inference import Model, predict
+
+        onnx_path = find_onnx_model_path()
+        model = Model(str(onnx_path))
+        _, midi_data, _ = predict(
+            str(target_wav),
+            model_or_model_path=model,
+            onset_threshold=0.5,
+            frame_threshold=0.3,
+            minimum_note_length=60.0,
+            minimum_frequency=27.5,
+            maximum_frequency=4186.0,
+        )
+
+        emit(90, "postprocess", "กำลังจัดแยกมือซ้าย/ขวา และบันทึกไฟล์ MIDI...")
+        clean_midi, duration, note_count = split_two_hands_midi(midi_data, split_pitch=split_pitch)
+        if note_count == 0:
+            raise RuntimeError("ไม่พบโน้ตเปียโนในไฟล์นี้ ลองเปลี่ยนโหมดหรือตรวจสอบระดับเสียงในคลิป")
+
+        SONGS_DIR.mkdir(parents=True, exist_ok=True)
+        slug = make_safe_slug(title)
+        midi_filename = f"{slug}.mid"
+        midi_out_path = SONGS_DIR / midi_filename
+        clean_midi.write(str(midi_out_path))
+
+        entry = {
+            "id": slug,
+            "title": title.strip() or input_path.stem,
+            "artist": artist.strip(),
+            "difficulty": difficulty,
+            "file": f"songs/{midi_filename}",
+            "duration": duration,
+            "noteCount": note_count,
+            "mode": mode,
+            "addedAt": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        }
+        update_songs_index(entry)
+        emit(100, "done", f"แกะโน้ตสำเร็จ! พบ {note_count} โน้ต ({duration:.1f} วินาที)", {"song": entry})
+        return entry
+    finally:
+        shutil.rmtree(job_tmp, ignore_errors=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Transcribe audio/video to 2-hand piano MIDI")
+    parser.add_argument("--input", required=True, help="Input media file path")
+    parser.add_argument("--title", required=True, help="Song title")
+    parser.add_argument("--artist", default="", help="Artist or notes")
+    parser.add_argument("--difficulty", default="ปานกลาง", help="Difficulty label")
+    parser.add_argument("--mode", choices=["solo", "full"], default="solo")
+    parser.add_argument("--split-pitch", type=int, default=60)
+    args = parser.parse_args()
+
+    try:
+        transcribe_file(
+            input_path=Path(args.input),
+            title=args.title,
+            artist=args.artist,
+            difficulty=args.difficulty,
+            mode=args.mode,
+            split_pitch=args.split_pitch,
+        )
+        return 0
+    except Exception as exc:
+        emit(100, "error", str(exc))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

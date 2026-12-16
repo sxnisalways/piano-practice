@@ -1,0 +1,7 @@
+local_tool/.venv/
+local_tool/tmp/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db

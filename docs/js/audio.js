@@ -1,0 +1,223 @@
+import { midiToNoteName } from './music-theory.js';
+
+const SALAMANDER_BASE_URL = 'https://tonejs.github.io/audio/salamander/';
+const SALAMANDER_URLS = {
+  A0: 'A0.mp3',
+  C1: 'C1.mp3',
+  'D#1': 'Ds1.mp3',
+  'F#1': 'Fs1.mp3',
+  A1: 'A1.mp3',
+  C2: 'C2.mp3',
+  'D#2': 'Ds2.mp3',
+  'F#2': 'Fs2.mp3',
+  A2: 'A2.mp3',
+  C3: 'C3.mp3',
+  'D#3': 'Ds3.mp3',
+  'F#3': 'Fs3.mp3',
+  A3: 'A3.mp3',
+  C4: 'C4.mp3',
+  'D#4': 'Ds4.mp3',
+  'F#4': 'Fs4.mp3',
+  A4: 'A4.mp3',
+  C5: 'C5.mp3',
+  'D#5': 'Ds5.mp3',
+  'F#5': 'Fs5.mp3',
+  A5: 'A5.mp3',
+  C6: 'C6.mp3',
+  'D#6': 'Ds6.mp3',
+  'F#6': 'Fs6.mp3',
+  A6: 'A6.mp3',
+  C7: 'C7.mp3',
+  'D#7': 'Ds7.mp3',
+  'F#7': 'Fs7.mp3',
+  A7: 'A7.mp3',
+  C8: 'C8.mp3',
+};
+
+export class PianoAudio {
+  constructor(onStatusChange) {
+    this.onStatusChange = onStatusChange;
+    this.unlocked = false;
+    this.samplerLoaded = false;
+    this.songMuted = false;
+
+    this.fallbackSynth = null;
+    this.sampler = null;
+
+    this.activeSongNotes = new Set();
+    this.activeUserNotes = new Set();
+    this.sustainHeld = false;
+    this.sustainedNotes = new Set();
+  }
+
+  initInstruments() {
+    if (this.fallbackSynth || typeof window.Tone === 'undefined') return;
+    const Tone = window.Tone;
+
+    this.fallbackSynth = new Tone.PolySynth(Tone.Synth, {
+      maxPolyphony: 32,
+      oscillator: { type: 'triangle' },
+      envelope: { attack: 0.01, decay: 0.35, sustain: 0.25, release: 0.8 },
+    }).toDestination();
+    this.fallbackSynth.volume.value = -6;
+
+    this.sampler = new Tone.Sampler({
+      urls: SALAMANDER_URLS,
+      baseUrl: SALAMANDER_BASE_URL,
+      release: 1.2,
+      onload: () => {
+        this.samplerLoaded = true;
+        this._emitStatus();
+      },
+      onerror: () => {
+        this.samplerLoaded = false;
+        this._emitStatus();
+      },
+    }).toDestination();
+    this.sampler.volume.value = -2;
+  }
+
+  async unlock() {
+    if (typeof window.Tone === 'undefined') return false;
+    const Tone = window.Tone;
+    this.initInstruments();
+    try {
+      if (Tone.context.state !== 'running') {
+        await Tone.start();
+      }
+      this.unlocked = Tone.context.state === 'running';
+    } catch (_) {
+      this.unlocked = false;
+    }
+    this._emitStatus();
+    return this.unlocked;
+  }
+
+  setSongMuted(muted) {
+    this.songMuted = Boolean(muted);
+    if (this.songMuted) {
+      this.releaseAllSongNotes();
+    }
+  }
+
+  _getInstrument() {
+    if (this.sampler && this.samplerLoaded) return this.sampler;
+    return this.fallbackSynth;
+  }
+
+  noteOn(midi, velocity = 0.8, source = 'user') {
+    if (!this.unlocked) {
+      this.unlock();
+    }
+    if (source === 'song' && this.songMuted) {
+      return;
+    }
+
+    const inst = this._getInstrument();
+    if (!inst) return;
+
+    const noteName = midiToNoteName(midi, 'en', true);
+    const vel = Math.max(0.08, Math.min(1, velocity));
+
+    try {
+      inst.triggerAttack(noteName, undefined, vel);
+      if (source === 'song') {
+        this.activeSongNotes.add(midi);
+      } else {
+        this.activeUserNotes.add(midi);
+        this.sustainedNotes.delete(midi);
+      }
+    } catch (_) {
+      // Ignore out-of-polyphony transient errors
+    }
+  }
+
+  noteOff(midi, source = 'user') {
+    const inst = this._getInstrument();
+    if (!inst) return;
+
+    if (source === 'song') {
+      this.activeSongNotes.delete(midi);
+      if (this.activeUserNotes.has(midi)) return;
+    } else {
+      this.activeUserNotes.delete(midi);
+      if (this.sustainHeld) {
+        this.sustainedNotes.add(midi);
+        return;
+      }
+      if (this.activeSongNotes.has(midi)) return;
+    }
+
+    const noteName = midiToNoteName(midi, 'en', true);
+    try {
+      inst.triggerRelease(noteName);
+    } catch (_) {
+      // Ignore release errors
+    }
+  }
+
+  setSustain(isDown) {
+    this.sustainHeld = Boolean(isDown);
+    if (!this.sustainHeld && this.sustainedNotes.size > 0) {
+      const toRelease = Array.from(this.sustainedNotes);
+      this.sustainedNotes.clear();
+      toRelease.forEach((midi) => {
+        if (!this.activeUserNotes.has(midi) && !this.activeSongNotes.has(midi)) {
+          const inst = this._getInstrument();
+          if (inst) {
+            try {
+              inst.triggerRelease(midiToNoteName(midi, 'en', true));
+            } catch (_) {}
+          }
+        }
+      });
+    }
+  }
+
+  releaseAllSongNotes() {
+    const inst = this._getInstrument();
+    if (!inst) {
+      this.activeSongNotes.clear();
+      return;
+    }
+    for (const midi of Array.from(this.activeSongNotes)) {
+      this.activeSongNotes.delete(midi);
+      if (!this.activeUserNotes.has(midi)) {
+        try {
+          inst.triggerRelease(midiToNoteName(midi, 'en', true));
+        } catch (_) {}
+      }
+    }
+  }
+
+  playChord(notes, arpeggio = false) {
+    this.unlock();
+    const inst = this._getInstrument();
+    if (!inst || !notes.length) return;
+
+    const Tone = window.Tone;
+    const now = Tone.now();
+    notes.forEach((midi, idx) => {
+      const noteName = midiToNoteName(midi, 'en', true);
+      const offset = arpeggio ? idx * 0.14 : 0;
+      const duration = arpeggio ? 1.1 : 1.3;
+      try {
+        inst.triggerAttackRelease(noteName, duration, now + offset, 0.82);
+      } catch (_) {}
+    });
+  }
+
+  _emitStatus() {
+    if (!this.onStatusChange) return;
+    let label = 'แตะเปิดเสียง';
+    let ready = false;
+    if (this.unlocked && this.samplerLoaded) {
+      label = 'Grand Piano พร้อม';
+      ready = true;
+    } else if (this.unlocked) {
+      label = 'เสียงพร้อม (กำลังโหลดเปียโน...)';
+      ready = true;
+    }
+    this.onStatusChange({ unlocked: this.unlocked, samplerLoaded: this.samplerLoaded, label, ready });
+  }
+}
