@@ -71,13 +71,85 @@ def make_safe_slug(title: str) -> str:
     return f"song-{short_id}"
 
 
-def extract_audio_ffmpeg(ffmpeg_exe: str, input_path: Path, wav_path: Path, stereo: bool, sample_rate: int) -> None:
+def parse_time_str(value: str | None) -> float | None:
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    parts = text.split(":")
+    if len(parts) > 3:
+        raise ValueError("รูปแบบเวลาไม่ถูกต้อง เช่น 0:30 หรือ 1:45")
+    try:
+        nums = [float(p) for p in parts]
+    except ValueError as exc:
+        raise ValueError("รูปแบบเวลาไม่ถูกต้อง เช่น 0:30 หรือ 1:45") from exc
+    if any(n < 0 for n in nums):
+        raise ValueError("เวลาต้องไม่ติดลบ")
+    if len(nums) == 1:
+        return nums[0]
+    if len(nums) == 2:
+        return nums[0] * 60.0 + nums[1]
+    return nums[0] * 3600.0 + nums[1] * 60.0 + nums[2]
+
+
+def download_audio_ytdlp(url: str, job_tmp: Path, ffmpeg_exe: str) -> tuple[Path, str, str]:
+    clean_url = url.strip()
+    if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
+        raise ValueError("ลิงก์ต้องขึ้นต้นด้วย http:// หรือ https://")
+
+    import yt_dlp
+
+    ydl_opts = {
+        "format": "bestaudio/best",
+        "outtmpl": str(job_tmp / "downloaded.%(ext)s"),
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "ffmpeg_location": str(Path(ffmpeg_exe).parent),
+    }
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(clean_url, download=True)
+            if not info:
+                raise RuntimeError("ไม่พบข้อมูลวิดีโอ/เสียงจากลิงก์นี้")
+            if "entries" in info and info["entries"]:
+                info = info["entries"][0]
+            vid_title = (info.get("title") or "").strip()
+            vid_uploader = (info.get("uploader") or info.get("channel") or "").strip()
+            downloaded_path = Path(ydl.prepare_filename(info))
+            if not downloaded_path.exists():
+                candidates = list(job_tmp.glob("downloaded.*"))
+                if not candidates:
+                    raise RuntimeError("ดาวน์โหลดเสียงจากลิงก์ไม่สำเร็จ")
+                downloaded_path = candidates[0]
+            return downloaded_path, vid_title, vid_uploader
+    except Exception as exc:
+        raise RuntimeError(f"โหลดเสียงจากลิงก์ไม่สำเร็จ: {exc}") from exc
+
+
+def extract_audio_ffmpeg(
+    ffmpeg_exe: str,
+    input_path: Path,
+    wav_path: Path,
+    stereo: bool,
+    sample_rate: int,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
+) -> None:
+    if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+        raise ValueError("เวลาสิ้นสุดต้องมากกว่าเวลาเริ่มต้น")
+
     channels = "2" if stereo else "1"
-    cmd = [
-        ffmpeg_exe,
-        "-y",
-        "-i",
-        str(input_path),
+    cmd = [ffmpeg_exe, "-y"]
+    if start_sec is not None and start_sec > 0:
+        cmd.extend(["-ss", str(start_sec)])
+    cmd.extend(["-i", str(input_path)])
+    if end_sec is not None:
+        clip_dur = end_sec - (start_sec or 0.0)
+        cmd.extend(["-t", str(clip_dur)])
+    cmd.extend([
         "-vn",
         "-acodec",
         "pcm_s16le",
@@ -86,7 +158,7 @@ def extract_audio_ffmpeg(ffmpeg_exe: str, input_path: Path, wav_path: Path, ster
         "-ar",
         str(sample_rate),
         str(wav_path),
-    ]
+    ])
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0 or not wav_path.exists():
         raise RuntimeError(f"FFmpeg แปลงเสียงไม่สำเร็จ: {proc.stderr[-400:]}")
@@ -185,31 +257,58 @@ def update_songs_index(entry: dict) -> None:
 
 
 def transcribe_file(
-    input_path: Path,
-    title: str,
+    input_path: Path | None = None,
+    url: str | None = None,
+    title: str = "",
     artist: str = "",
     difficulty: str = "ปานกลาง",
     mode: str = "solo",
     split_pitch: int = 60,
+    start_time: str = "",
+    end_time: str = "",
 ) -> dict:
     ffmpeg_exe = find_ffmpeg()
     if not ffmpeg_exe:
         raise RuntimeError("ไม่พบ FFmpeg ในเครื่อง กรุณารัน setup.bat เพื่อติดตั้ง")
+
+    start_sec = parse_time_str(start_time)
+    end_sec = parse_time_str(end_time)
+    if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+        raise ValueError("เวลาสิ้นสุดต้องมากกว่าเวลาเริ่มต้น")
 
     TMP_DIR.mkdir(parents=True, exist_ok=True)
     job_tmp = TMP_DIR / f"job_{uuid.uuid4().hex[:8]}"
     job_tmp.mkdir(parents=True, exist_ok=True)
 
     try:
-        emit(10, "ffmpeg", "กำลังดึงเสียงจากไฟล์ด้วย FFmpeg...")
+        media_path = input_path
+        final_title = title.strip()
+        final_artist = artist.strip()
+
+        if url and url.strip():
+            emit(5, "download", "กำลังดึงข้อมูลและดาวน์โหลดเสียงจากลิงก์ (yt-dlp)...")
+            media_path, vid_title, vid_uploader = download_audio_ytdlp(url, job_tmp, ffmpeg_exe)
+            if not final_title:
+                final_title = vid_title or "เพลงจากลิงก์"
+            if not final_artist and vid_uploader:
+                final_artist = vid_uploader
+        elif media_path is not None:
+            if not final_title:
+                final_title = media_path.stem
+        else:
+            raise ValueError("กรุณาระบุไฟล์หรือลิงก์ที่ต้องการแกะโน้ต")
+
+        emit(12, "ffmpeg", "กำลังดึงเสียงจากไฟล์ด้วย FFmpeg...")
         is_full = mode == "full"
         extracted_wav = job_tmp / "audio_input.wav"
         extract_audio_ffmpeg(
             ffmpeg_exe=ffmpeg_exe,
-            input_path=input_path,
+            input_path=media_path,
             wav_path=extracted_wav,
             stereo=is_full,
             sample_rate=44100 if is_full else 22050,
+            start_sec=start_sec,
+            end_sec=end_sec,
         )
 
         target_wav = extracted_wav
@@ -243,15 +342,15 @@ def transcribe_file(
             raise RuntimeError("ไม่พบโน้ตเปียโนในไฟล์นี้ ลองเปลี่ยนโหมดหรือตรวจสอบระดับเสียงในคลิป")
 
         SONGS_DIR.mkdir(parents=True, exist_ok=True)
-        slug = make_safe_slug(title)
+        slug = make_safe_slug(final_title)
         midi_filename = f"{slug}.mid"
         midi_out_path = SONGS_DIR / midi_filename
         clean_midi.write(str(midi_out_path))
 
         entry = {
             "id": slug,
-            "title": title.strip() or input_path.stem,
-            "artist": artist.strip(),
+            "title": final_title,
+            "artist": final_artist,
             "difficulty": difficulty,
             "file": f"songs/{midi_filename}",
             "duration": duration,
@@ -267,23 +366,33 @@ def transcribe_file(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Transcribe audio/video to 2-hand piano MIDI")
-    parser.add_argument("--input", required=True, help="Input media file path")
-    parser.add_argument("--title", required=True, help="Song title")
+    parser = argparse.ArgumentParser(description="Transcribe audio/video/URL to 2-hand piano MIDI")
+    parser.add_argument("--input", default="", help="Input media file path")
+    parser.add_argument("--url", default="", help="Video/audio URL for yt-dlp")
+    parser.add_argument("--title", default="", help="Song title")
     parser.add_argument("--artist", default="", help="Artist or notes")
     parser.add_argument("--difficulty", default="ปานกลาง", help="Difficulty label")
     parser.add_argument("--mode", choices=["solo", "full"], default="solo")
     parser.add_argument("--split-pitch", type=int, default=60)
+    parser.add_argument("--start-time", default="", help="Optional start time (e.g. 0:30)")
+    parser.add_argument("--end-time", default="", help="Optional end time (e.g. 1:45)")
     args = parser.parse_args()
+
+    if not args.input and not args.url:
+        emit(100, "error", "กรุณาระบุ --input หรือ --url")
+        return 1
 
     try:
         transcribe_file(
-            input_path=Path(args.input),
+            input_path=Path(args.input) if args.input else None,
+            url=args.url or None,
             title=args.title,
             artist=args.artist,
             difficulty=args.difficulty,
             mode=args.mode,
             split_pitch=args.split_pitch,
+            start_time=args.start_time,
+            end_time=args.end_time,
         )
         return 0
     except Exception as exc:

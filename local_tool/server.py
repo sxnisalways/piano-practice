@@ -1,6 +1,7 @@
 """Local FastAPI server for the Thai Video/Audio-to-MIDI Transcriber UI."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -16,7 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from transcriber import DOCS_DIR, INDEX_PATH, ROOT_DIR, SONGS_DIR, TMP_DIR, find_ffmpeg
+from transcriber import DOCS_DIR, INDEX_PATH, ROOT_DIR, SONGS_DIR, TMP_DIR, find_ffmpeg, parse_time_str
 
 LOCAL_WEB_DIR = Path(__file__).resolve().parent / "web"
 TRANSCRIBER_SCRIPT = Path(__file__).resolve().parent / "transcriber.py"
@@ -83,7 +84,18 @@ def read_songs_index() -> list[dict]:
         return []
 
 
-def run_transcription_job(job_id: str, upload_path: Path, title: str, artist: str, difficulty: str, mode: str, split_pitch: int) -> None:
+def run_transcription_job(
+    job_id: str,
+    upload_path: Path | None,
+    url: str,
+    title: str,
+    artist: str,
+    difficulty: str,
+    mode: str,
+    split_pitch: int,
+    start_time: str,
+    end_time: str,
+) -> None:
     with WORKER_LOCK:
         with JOBS_LOCK:
             JOBS[job_id]["status"] = "running"
@@ -92,8 +104,6 @@ def run_transcription_job(job_id: str, upload_path: Path, title: str, artist: st
         cmd = [
             sys.executable,
             str(TRANSCRIBER_SCRIPT),
-            "--input",
-            str(upload_path),
             "--title",
             title,
             "--artist",
@@ -104,7 +114,15 @@ def run_transcription_job(job_id: str, upload_path: Path, title: str, artist: st
             mode,
             "--split-pitch",
             str(split_pitch),
+            "--start-time",
+            start_time,
+            "--end-time",
+            end_time,
         ]
+        if url:
+            cmd.extend(["--url", url])
+        elif upload_path is not None:
+            cmd.extend(["--input", str(upload_path)])
 
         try:
             proc = subprocess.Popen(
@@ -160,7 +178,7 @@ def run_transcription_job(job_id: str, upload_path: Path, title: str, artist: st
                 JOBS[job_id]["message"] = str(exc)
         finally:
             try:
-                if upload_path.exists():
+                if upload_path is not None and upload_path.exists():
                     upload_path.unlink()
             except Exception:
                 pass
@@ -175,6 +193,7 @@ def serve_home():
 def api_status():
     return {
         "ffmpeg": find_ffmpeg() is not None,
+        "ytdlp": importlib.util.find_spec("yt_dlp") is not None,
         "git": get_git_status(),
         "songCount": len(read_songs_index()),
     }
@@ -204,30 +223,54 @@ def api_delete_song(song_id: str):
 
 @app.post("/api/transcribe")
 async def api_transcribe(
-    file: UploadFile = File(...),
+    file: UploadFile | None = File(None),
+    url: str = Form(""),
     title: str = Form(""),
     artist: str = Form(""),
     difficulty: str = Form("ปานกลาง"),
     mode: str = Form("solo"),
     split_pitch: int = Form(60),
+    start_time: str = Form(""),
+    end_time: str = Form(""),
 ):
-    ext = Path(file.filename or "").suffix.lower()
-    if ext not in {".mp4", ".mov", ".mp3", ".wav", ".m4a"}:
-        raise HTTPException(status_code=400, detail="รองรับเฉพาะไฟล์ .mp4, .mov, .mp3, .wav, .m4a")
+    clean_start = start_time.strip()
+    clean_end = end_time.strip()
+    try:
+        start_sec = parse_time_str(clean_start)
+        end_sec = parse_time_str(clean_end)
+        if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+            raise ValueError("เวลาสิ้นสุดต้องมากกว่าเวลาเริ่มต้น")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    TMP_DIR.mkdir(parents=True, exist_ok=True)
+    clean_url = url.strip()
+    upload_path: Path | None = None
     job_id = uuid.uuid4().hex[:10]
-    upload_path = TMP_DIR / f"upload_{job_id}{ext}"
 
-    # Stream upload in 1MB chunks to keep RAM usage minimal
-    with upload_path.open("wb") as out_f:
-        while True:
-            chunk = await file.read(1024 * 1024)
-            if not chunk:
-                break
-            out_f.write(chunk)
+    if clean_url:
+        if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
+            raise HTTPException(status_code=400, detail="ลิงก์ต้องขึ้นต้นด้วย http:// หรือ https://")
+        final_title = title.strip()
+    else:
+        if file is None or not file.filename:
+            raise HTTPException(status_code=400, detail="กรุณาเลือกไฟล์หรือวางลิงก์วิดีโอ")
+        ext = Path(file.filename).suffix.lower()
+        if ext not in {".mp4", ".mov", ".mp3", ".wav", ".m4a"}:
+            raise HTTPException(status_code=400, detail="รองรับเฉพาะไฟล์ .mp4, .mov, .mp3, .wav, .m4a")
 
-    final_title = title.strip() or Path(file.filename or "เพลงใหม่").stem
+        TMP_DIR.mkdir(parents=True, exist_ok=True)
+        upload_path = TMP_DIR / f"upload_{job_id}{ext}"
+
+        # Stream upload in 1MB chunks to keep RAM usage minimal
+        with upload_path.open("wb") as out_f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                out_f.write(chunk)
+
+        final_title = title.strip() or Path(file.filename).stem
+
     with JOBS_LOCK:
         JOBS[job_id] = {
             "id": job_id,
@@ -241,7 +284,7 @@ async def api_transcribe(
 
     t = threading.Thread(
         target=run_transcription_job,
-        args=(job_id, upload_path, final_title, artist, difficulty, mode, split_pitch),
+        args=(job_id, upload_path, clean_url, final_title, artist, difficulty, mode, split_pitch, clean_start, clean_end),
         daemon=True,
     )
     t.start()

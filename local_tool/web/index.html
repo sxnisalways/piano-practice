@@ -130,7 +130,7 @@
       color: var(--muted);
       font-weight: 600;
     }
-    input[type="text"], select {
+    input[type="text"], input[type="url"], select {
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
@@ -140,6 +140,41 @@
       outline: none;
       font-family: inherit;
     }
+    .source-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      background: var(--bg);
+      padding: 4px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    .source-tab {
+      border: none;
+      border-radius: 7px;
+      padding: 8px 10px;
+      font-size: 13px;
+      font-weight: 700;
+      font-family: inherit;
+      cursor: pointer;
+      background: transparent;
+      color: var(--muted);
+    }
+    .source-tab.active {
+      background: #0284c7;
+      color: #fff;
+    }
+    .url-box {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .url-box.visible { display: flex; }
+    .url-hint { font-size: 11px; color: var(--muted); line-height: 1.4; }
     .btn {
       border: 1px solid var(--border);
       border-radius: 9px;
@@ -266,15 +301,39 @@
     <div id="toastBox" class="toast"></div>
 
     <div class="grid">
-      <!-- Left: Upload & Transcribe -->
+      <!-- Left: Upload / URL & Transcribe -->
       <section class="card">
-        <h2>1. เลือกคลิปหรือไฟล์เสียง</h2>
+        <h2>1. เลือกคลิปหรือแปะลิงก์เพลง</h2>
+
+        <div class="source-tabs">
+          <button id="tabSourceFile" class="source-tab active" type="button">📁 อัปโหลดไฟล์</button>
+          <button id="tabSourceUrl" class="source-tab" type="button">🔗 แปะลิงก์ (YouTube / TikTok)</button>
+        </div>
 
         <div id="dropzone" class="dropzone">
           <strong>ลากไฟล์คลิป/เสียงมาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</strong>
           <span>รองรับ .mp4, .mov, .mp3, .wav, .m4a</span>
           <div id="selectedFilePill" class="file-pill" style="display:none;"></div>
           <input id="fileInput" type="file" accept=".mp4,.mov,.mp3,.wav,.m4a" hidden />
+        </div>
+
+        <div id="urlBox" class="url-box">
+          <label class="field">
+            ลิงก์วิดีโอหรือเสียง (YouTube, TikTok, SoundCloud ฯลฯ)
+            <input id="urlInput" type="url" placeholder="https://www.youtube.com/watch?v=..." />
+          </label>
+          <div class="url-hint">ระบบจะโหลดเฉพาะแทร็กเสียงแล้วลบไฟล์ชั่วคราวทิ้งหลังแกะเสร็จ (ถ้าเว้นว่างชื่อเพลง ระบบจะดึงชื่อคลิปมาตั้งให้)</div>
+        </div>
+
+        <div class="form-row">
+          <label class="field">
+            ตัดช่วงเวลาเริ่ม (ไม่บังคับ)
+            <input id="startTimeInput" type="text" placeholder="เช่น 0:00 หรือ 0:30" />
+          </label>
+          <label class="field">
+            ตัดช่วงเวลาสิ้นสุด (ไม่บังคับ)
+            <input id="endTimeInput" type="text" placeholder="เช่น 1:30 (เว้นว่างเอาทั้งเพลง)" />
+          </label>
         </div>
 
         <div class="mode-cards">
@@ -338,7 +397,13 @@
   </div>
 
   <script>
+    const tabSourceFile = document.getElementById('tabSourceFile');
+    const tabSourceUrl = document.getElementById('tabSourceUrl');
     const dropzone = document.getElementById('dropzone');
+    const urlBox = document.getElementById('urlBox');
+    const urlInput = document.getElementById('urlInput');
+    const startTimeInput = document.getElementById('startTimeInput');
+    const endTimeInput = document.getElementById('endTimeInput');
     const fileInput = document.getElementById('fileInput');
     const selectedFilePill = document.getElementById('selectedFilePill');
     const titleInput = document.getElementById('titleInput');
@@ -356,8 +421,19 @@
     const statusLine = document.getElementById('statusLine');
     const toastBox = document.getElementById('toastBox');
 
+    let sourceMode = 'file';
     let selectedFile = null;
     let pollTimer = null;
+
+    function switchSource(nextMode) {
+      sourceMode = nextMode;
+      tabSourceFile.classList.toggle('active', nextMode === 'file');
+      tabSourceUrl.classList.toggle('active', nextMode === 'url');
+      dropzone.style.display = nextMode === 'file' ? 'block' : 'none';
+      urlBox.classList.toggle('visible', nextMode === 'url');
+    }
+    tabSourceFile.addEventListener('click', () => switchSource('file'));
+    tabSourceUrl.addEventListener('click', () => switchSource('url'));
 
     function showToast(msg, ok = true) {
       toastBox.textContent = msg;
@@ -399,10 +475,11 @@
         const res = await fetch('/api/status');
         const data = await res.json();
         const ff = data.ffmpeg ? '<span class="badge-ok">✓ FFmpeg พร้อม</span>' : '<span class="badge-warn">⚠ ไม่พบ FFmpeg</span>';
+        const yt = data.ytdlp ? '<span class="badge-ok">✓ yt-dlp พร้อม</span>' : '<span class="badge-warn">⚠ ไม่พบ yt-dlp</span>';
         const git = data.git?.remote
           ? `<span class="badge-ok">✓ Git พร้อมส่ง (${data.git.remoteUrl})</span>`
           : '<span class="badge-warn">⚠ ยังไม่ได้ผูก GitHub Remote (ดูวิธีใน README.md)</span>';
-        statusLine.innerHTML = `${ff} | ${git}`;
+        statusLine.innerHTML = `${ff} | ${yt} | ${git}`;
       } catch (_) {}
     }
 
@@ -440,23 +517,37 @@
     }
 
     btnStart.addEventListener('click', async () => {
-      if (!selectedFile) {
-        showToast('กรุณาเลือกไฟล์คลิปหรือไฟล์เสียงก่อนครับ', false);
-        return;
-      }
       const mode = document.querySelector('input[name="mode"]:checked').value;
       const fd = new FormData();
-      fd.append('file', selectedFile);
-      fd.append('title', titleInput.value.trim() || selectedFile.name);
+
+      if (sourceMode === 'url') {
+        const cleanUrl = urlInput.value.trim();
+        if (!cleanUrl || !(cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://'))) {
+          showToast('กรุณาวางลิงก์วิดีโอที่ขึ้นต้นด้วย http:// หรือ https://', false);
+          return;
+        }
+        fd.append('url', cleanUrl);
+        fd.append('title', titleInput.value.trim());
+      } else {
+        if (!selectedFile) {
+          showToast('กรุณาเลือกไฟล์คลิปหรือไฟล์เสียงก่อนครับ', false);
+          return;
+        }
+        fd.append('file', selectedFile);
+        fd.append('title', titleInput.value.trim() || selectedFile.name);
+      }
+
       fd.append('artist', artistInput.value.trim());
       fd.append('difficulty', difficultySelect.value);
       fd.append('mode', mode);
       fd.append('split_pitch', splitSelect.value);
+      fd.append('start_time', startTimeInput.value.trim());
+      fd.append('end_time', endTimeInput.value.trim());
 
       btnStart.disabled = true;
       progressWrap.classList.add('visible');
       progressFill.style.width = '5%';
-      progressMsg.textContent = 'กำลังอัปโหลดไฟล์เข้าเครื่อง...';
+      progressMsg.textContent = sourceMode === 'url' ? 'กำลังส่งลิงก์ไปดาวน์โหลดเสียง...' : 'กำลังอัปโหลดไฟล์เข้าเครื่อง...';
       logBox.textContent = '';
 
       try {
