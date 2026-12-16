@@ -1,30 +1,17 @@
 {
   "songs": [
     {
-      "id": "three-man-down-x-torsaksit-piano-i-l-de5cdc",
+      "id": "three-man-down-x-torsaksit-piano-i-l-1d1219",
       "title": "ชาตินี้ | กิต THREE MAN DOWN  x TorSaksit (Piano & i Live)",
       "artist": "TorBright Channel",
       "difficulty": "ปานกลาง",
-      "file": "songs/three-man-down-x-torsaksit-piano-i-l-de5cdc.mid",
-      "duration": 250.51,
-      "noteCount": 1213,
-      "mode": "solo",
-      "engine": "basic_pitch",
+      "file": "songs/three-man-down-x-torsaksit-piano-i-l-1d1219.mid",
+      "duration": 252.18,
+      "noteCount": 624,
+      "mode": "piano_cover",
+      "engine": "piano_cover",
       "filterLevel": "normal",
-      "addedAt": "2026-12-17 02:01"
-    },
-    {
-      "id": "song-412318",
-      "title": "ยังไงก็ไม่เลิกกัน",
-      "artist": "ThreeManDownOfficial",
-      "difficulty": "ปานกลาง",
-      "file": "songs/song-412318.mid",
-      "duration": 219.2,
-      "noteCount": 1181,
-      "mode": "solo",
-      "engine": "basic_pitch",
-      "filterLevel": "normal",
-      "addedAt": "2026-12-17 01:53"
+      "addedAt": "2026-12-17 02:24"
     },
     {
       "id": "canon-in-c",
