@@ -22,6 +22,34 @@ SONGS_DIR = DOCS_DIR / "songs"
 INDEX_PATH = SONGS_DIR / "index.json"
 TMP_DIR = Path(__file__).resolve().parent / "tmp"
 
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+def _utf8_env() -> dict[str, str]:
+    return {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+
+
+class _QuietYdlLogger:
+    def __init__(self) -> None:
+        self.last_error = ""
+
+    def debug(self, msg: str) -> None:
+        pass
+
+    def info(self, msg: str) -> None:
+        pass
+
+    def warning(self, msg: str) -> None:
+        pass
+
+    def error(self, msg: str) -> None:
+        self.last_error = str(msg)
+
 
 def emit(progress: int, stage: str, message: str, extra: dict | None = None) -> None:
     payload = {"progress": progress, "stage": stage, "message": message}
@@ -100,12 +128,17 @@ def download_audio_ytdlp(url: str, job_tmp: Path, ffmpeg_exe: str) -> tuple[Path
 
     import yt_dlp
 
+    ydl_logger = _QuietYdlLogger()
     ydl_opts = {
         "format": "bestaudio/best",
         "outtmpl": str(job_tmp / "downloaded.%(ext)s"),
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
+        "noprogress": True,
+        "color": "never",
+        "restrictfilenames": True,
+        "logger": ydl_logger,
         "ffmpeg_location": str(Path(ffmpeg_exe).parent),
     }
 
@@ -159,7 +192,15 @@ def extract_audio_ffmpeg(
         str(sample_rate),
         str(wav_path),
     ])
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_utf8_env(),
+    )
     if proc.returncode != 0 or not wav_path.exists():
         raise RuntimeError(f"FFmpeg แปลงเสียงไม่สำเร็จ: {proc.stderr[-400:]}")
 
@@ -183,7 +224,15 @@ def separate_piano_demucs(wav_path: Path, demucs_out_dir: Path) -> Path:
         str(demucs_out_dir),
         str(wav_path),
     ]
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_utf8_env(),
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"Demucs แยกแทร็กไม่สำเร็จ: {proc.stderr[-500:]}")
 

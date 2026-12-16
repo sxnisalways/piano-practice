@@ -22,6 +22,17 @@ from transcriber import DOCS_DIR, INDEX_PATH, ROOT_DIR, SONGS_DIR, TMP_DIR, find
 LOCAL_WEB_DIR = Path(__file__).resolve().parent / "web"
 TRANSCRIBER_SCRIPT = Path(__file__).resolve().parent / "transcriber.py"
 
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+def _utf8_env() -> dict[str, str]:
+    return {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+
 app = FastAPI(title="Piano Practice Local Transcriber")
 
 # Serve the iPad static web app at /preview/ so users can test locally before pushing
@@ -54,6 +65,9 @@ def get_git_status() -> dict:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_utf8_env(),
     )
     if in_repo.returncode != 0:
         return {"installed": True, "repo": False, "remote": False, "remoteUrl": ""}
@@ -64,6 +78,9 @@ def get_git_status() -> dict:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_utf8_env(),
     )
     has_remote = remote_proc.returncode == 0
     return {
@@ -133,6 +150,7 @@ def run_transcription_job(
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                env=_utf8_env(),
                 bufsize=1,
             )
 
@@ -316,11 +334,24 @@ def api_publish():
             },
         )
 
-    add_proc = subprocess.run([git_exe, "add", "docs"], cwd=str(ROOT_DIR), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    add_proc = subprocess.run(
+        [git_exe, "add", "docs"],
+        cwd=str(ROOT_DIR),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_utf8_env(),
+    )
     if add_proc.returncode != 0:
         return JSONResponse(status_code=500, content={"ok": False, "message": add_proc.stderr})
 
-    diff_proc = subprocess.run([git_exe, "diff", "--cached", "--quiet"], cwd=str(ROOT_DIR))
+    diff_proc = subprocess.run(
+        [git_exe, "diff", "--cached", "--quiet"],
+        cwd=str(ROOT_DIR),
+        env=_utf8_env(),
+    )
     if diff_proc.returncode == 0:
         return {"ok": True, "message": "คลังเพลงเป็นเวอร์ชันล่าสุดบน GitHub อยู่แล้ว ไม่มีไฟล์ใหม่ให้ส่ง"}
 
@@ -331,6 +362,9 @@ def api_publish():
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_utf8_env(),
     )
     if commit_proc.returncode != 0:
         return JSONResponse(
@@ -344,6 +378,9 @@ def api_publish():
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_utf8_env(),
     )
     if push_proc.returncode != 0:
         return JSONResponse(
