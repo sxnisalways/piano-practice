@@ -76,6 +76,24 @@ def find_ffmpeg() -> str | None:
     return None
 
 
+def find_deno() -> str | None:
+    found = shutil.which("deno")
+    if found:
+        return found
+    candidates = [
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "deno.exe",
+        Path(os.environ.get("USERPROFILE", "")) / ".deno" / "bin" / "deno.exe",
+    ]
+    for c in candidates:
+        if c.exists():
+            return str(c)
+    winget_pkgs = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
+    if winget_pkgs.exists():
+        for exe in winget_pkgs.rglob("deno.exe"):
+            return str(exe)
+    return None
+
+
 def find_onnx_model_path() -> Path:
     import basic_pitch
 
@@ -128,38 +146,66 @@ def download_audio_ytdlp(url: str, job_tmp: Path, ffmpeg_exe: str) -> tuple[Path
 
     import yt_dlp
 
-    ydl_logger = _QuietYdlLogger()
-    ydl_opts = {
-        "format": "bestaudio/best",
-        "outtmpl": str(job_tmp / "downloaded.%(ext)s"),
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "noprogress": True,
-        "color": "never",
-        "restrictfilenames": True,
-        "logger": ydl_logger,
-        "ffmpeg_location": str(Path(ffmpeg_exe).parent),
-    }
+    deno_exe = find_deno()
+    if deno_exe:
+        deno_dir = str(Path(deno_exe).parent)
+        if deno_dir not in os.environ.get("PATH", ""):
+            os.environ["PATH"] = deno_dir + os.pathsep + os.environ.get("PATH", "")
 
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(clean_url, download=True)
-            if not info:
-                raise RuntimeError("ไม่พบข้อมูลวิดีโอ/เสียงจากลิงก์นี้")
-            if "entries" in info and info["entries"]:
-                info = info["entries"][0]
-            vid_title = (info.get("title") or "").strip()
-            vid_uploader = (info.get("uploader") or info.get("channel") or "").strip()
-            downloaded_path = Path(ydl.prepare_filename(info))
-            if not downloaded_path.exists():
-                candidates = list(job_tmp.glob("downloaded.*"))
-                if not candidates:
-                    raise RuntimeError("ดาวน์โหลดเสียงจากลิงก์ไม่สำเร็จ")
-                downloaded_path = candidates[0]
-            return downloaded_path, vid_title, vid_uploader
-    except Exception as exc:
-        raise RuntimeError(f"โหลดเสียงจากลิงก์ไม่สำเร็จ: {exc}") from exc
+    is_youtube = "youtube.com" in clean_url.lower() or "youtu.be" in clean_url.lower()
+    client_profiles: list[list[str] | None] = (
+        [None, ["android_vr"], ["android", "ios"], ["tv", "web"]] if is_youtube else [None]
+    )
+
+    last_err: Exception | None = None
+    for idx, clients in enumerate(client_profiles):
+        # Remove any partial files from previous attempt
+        for partial in job_tmp.glob("downloaded.*"):
+            partial.unlink(missing_ok=True)
+
+        ydl_logger = _QuietYdlLogger()
+        ydl_opts: dict = {
+            "format": "bestaudio[ext=m4a]/bestaudio/best",
+            "outtmpl": str(job_tmp / "downloaded.%(ext)s"),
+            "noplaylist": True,
+            "cachedir": False,
+            "quiet": True,
+            "no_warnings": True,
+            "noprogress": True,
+            "color": "never",
+            "restrictfilenames": True,
+            "logger": ydl_logger,
+            "ffmpeg_location": str(Path(ffmpeg_exe).parent),
+        }
+        if deno_exe:
+            ydl_opts["js_runtimes"] = {"deno": {"path": deno_exe}}
+        if clients is not None:
+            ydl_opts["extractor_args"] = {"youtube": {"player_client": clients}}
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(clean_url, download=True)
+                if not info:
+                    raise RuntimeError("ไม่พบข้อมูลวิดีโอ/เสียงจากลิงก์นี้")
+                if "entries" in info and info["entries"]:
+                    info = info["entries"][0]
+                vid_title = (info.get("title") or "").strip()
+                vid_uploader = (info.get("uploader") or info.get("channel") or "").strip()
+                downloaded_path = Path(ydl.prepare_filename(info))
+                if not downloaded_path.exists():
+                    candidates = [p for p in job_tmp.glob("downloaded.*") if p.stat().st_size > 0]
+                    if not candidates:
+                        raise RuntimeError("ดาวน์โหลดเสียงจากลิงก์ไม่สำเร็จ")
+                    downloaded_path = candidates[0]
+                if downloaded_path.stat().st_size == 0:
+                    raise RuntimeError("ไฟล์เสียงที่โหลดได้มีขนาด 0 ไบต์")
+                return downloaded_path, vid_title, vid_uploader
+        except Exception as exc:
+            last_err = exc
+            if idx < len(client_profiles) - 1:
+                emit(7, "download", f"กำลังลองดึงเสียงด้วยโหมดสำรอง ({idx + 2}/{len(client_profiles)})...")
+
+    raise RuntimeError(f"โหลดเสียงจากลิงก์ไม่สำเร็จ: {last_err}") from last_err
 
 
 def extract_audio_ffmpeg(

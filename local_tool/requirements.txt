@@ -23,4 +23,4 @@ resampy
 mir-eval
 scikit-learn
 typing-extensions
-yt-dlp
+yt-dlp[default]

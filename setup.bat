@@ -25,10 +25,18 @@ if errorlevel 1 (
 
 where git >nul 2>nul
 if errorlevel 1 (
-    echo [3/4] Installing Git via winget...
+    echo [3/5] Installing Git via winget...
     winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements --silent
 ) else (
-    echo [3/4] Git found.
+    echo [3/5] Git found.
+)
+
+where deno >nul 2>nul
+if errorlevel 1 (
+    echo [4/5] Installing Deno JS runtime via winget...
+    winget install -e --id DenoLand.Deno --accept-package-agreements --accept-source-agreements --silent
+) else (
+    echo [4/5] Deno found.
 )
 
 set "PY_EXE="
