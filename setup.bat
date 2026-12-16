@@ -1,35 +1,34 @@
 @echo off
-chcp 65001 >nul
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 
 echo ==================================================
-echo   ติดตั้งระบบแกะคลิปเปียโน (Python 3.11 + FFmpeg + Git)
+echo   Piano Practice Local Tool Setup (Python + FFmpeg + Git)
 echo ==================================================
 echo.
 
 where python >nul 2>nul
 if errorlevel 1 (
-    echo [1/4] กำลังติดตั้ง Python 3.11 ผ่าน winget...
+    echo [1/4] Installing Python 3.11 via winget...
     winget install -e --id Python.Python.3.11 --accept-package-agreements --accept-source-agreements --silent
 ) else (
-    echo [1/4] พบ Python แล้ว
+    echo [1/4] Python found.
 )
 
 where ffmpeg >nul 2>nul
 if errorlevel 1 (
-    echo [2/4] กำลังติดตั้ง FFmpeg ผ่าน winget...
+    echo [2/4] Installing FFmpeg via winget...
     winget install -e --id Gyan.FFmpeg --accept-package-agreements --accept-source-agreements --silent
 ) else (
-    echo [2/4] พบ FFmpeg แล้ว
+    echo [2/4] FFmpeg found.
 )
 
 where git >nul 2>nul
 if errorlevel 1 (
-    echo [3/4] กำลังติดตั้ง Git ผ่าน winget...
+    echo [3/4] Installing Git via winget...
     winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements --silent
 ) else (
-    echo [3/4] พบ Git แล้ว
+    echo [3/4] Git found.
 )
 
 set "PY_EXE="
@@ -42,13 +41,13 @@ if not defined PY_EXE (
 )
 :found_py
 if not defined PY_EXE (
-    echo [ข้อผิดพลาด] ไม่พบ Python 3.11 กรุณาปิดหน้าต่างนี้แล้วเปิดใหม่หลังติดตั้งเสร็จ
+    echo [ERROR] Python 3.11 not found. Please close and reopen terminal after installation.
     pause
     exit /b 1
 )
 
 echo.
-echo [4/4] กำลังสร้างสภาพแวดล้อม .venv และติดตั้งแพ็กเกจ (CPU-only)...
+echo [4/4] Creating .venv and installing CPU-only dependencies...
 if not exist "local_tool\.venv\Scripts\python.exe" (
     "%PY_EXE%" -m venv local_tool\.venv
 )
@@ -60,11 +59,9 @@ local_tool\.venv\Scripts\pip.exe install demucs --no-deps
 local_tool\.venv\Scripts\pip.exe install basic-pitch --no-deps
 
 echo.
-echo กำลังสร้างเพลงตัวอย่างและไอคอน...
+echo Generating sample songs and icons...
 local_tool\.venv\Scripts\python.exe local_tool\generate_samples.py
 
 echo.
-echo ==================================================
-echo   ติดตั้งเสร็จสมบูรณ์! ดับเบิลคลิก start_tool.bat เพื่อเริ่มใช้งาน
-echo ==================================================
+echo Setup complete! Double-click start_tool.bat to launch.
 pause
