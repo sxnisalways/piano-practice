@@ -1,6 +1,17 @@
 {
   "songs": [
     {
+      "id": "song-878b85",
+      "title": "ยังไงก็ไม่เลิกกัน",
+      "artist": "ThreeManDownOfficial",
+      "difficulty": "ปานกลาง",
+      "file": "songs/song-878b85.mid",
+      "duration": 219.21,
+      "noteCount": 3164,
+      "mode": "solo",
+      "addedAt": "2026-12-17 01:27"
+    },
+    {
       "id": "twinkle-star",
       "title": "Twinkle Twinkle Little Star",
       "artist": "เพลงตัวอย่าง (ฝึกพื้นฐาน)",
