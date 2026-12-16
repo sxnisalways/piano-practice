@@ -24,3 +24,7 @@ mir-eval
 scikit-learn
 typing-extensions
 yt-dlp[default]
+setuptools<81
+ncls==0.0.68
+moduleconf
+pydub

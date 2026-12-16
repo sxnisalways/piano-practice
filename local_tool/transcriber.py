@@ -251,7 +251,7 @@ def extract_audio_ffmpeg(
         raise RuntimeError(f"FFmpeg แปลงเสียงไม่สำเร็จ: {proc.stderr[-400:]}")
 
 
-def separate_piano_demucs(wav_path: Path, demucs_out_dir: Path) -> Path:
+def separate_piano_demucs(wav_path: Path, demucs_out_dir: Path, stem_mode: str = "piano") -> Path:
     cmd = [
         sys.executable,
         "-m",
@@ -292,67 +292,131 @@ def separate_piano_demucs(wav_path: Path, demucs_out_dir: Path) -> Path:
     data_p, sr = sf.read(str(piano_wav), dtype="float32")
     rms_p = float(np.sqrt(np.mean(np.square(data_p)))) if data_p.size else 0.0
 
-    # Fallback if piano stem is nearly silent (e.g. synth/EP routed to 'other')
-    if rms_p < 0.003 and other_wav.exists():
-        emit(58, "demucs", "แทร็ก piano เบามาก กำลังรวมแทร็ก other เพื่อเก็บเสียงคีย์บอร์ดให้ครบ...")
+    # Strictly exclude vocals.wav & drums.wav; mix only piano + other when requested or as silent-piano fallback
+    if (stem_mode == "other_mix" or rms_p < 0.003) and other_wav.exists():
+        if stem_mode == "other_mix":
+            emit(58, "demucs", "กำลังรวมแทร็ก piano + other (ตัดเสียงร้องและกลองออกทั้งหมด)...")
+        else:
+            emit(58, "demucs", "แทร็ก piano เบามาก กำลังรวมแทร็ก other (ไร้ร้อง/ไร้กลอง) เพื่อเก็บเสียงคีย์บอร์ด...")
         data_o, _ = sf.read(str(other_wav), dtype="float32")
         min_len = min(len(data_p), len(data_o))
         mixed = 0.7 * data_p[:min_len] + 0.7 * data_o[:min_len]
-        mixed_path = stem_dir / "piano_plus_other.wav"
+        peak = float(np.max(np.abs(mixed))) if mixed.size else 0.0
+        if peak > 0.95:
+            mixed = mixed * (0.95 / peak)
+        mixed_path = stem_dir / "no_vocals_other.wav"
         sf.write(str(mixed_path), mixed, sr)
         return mixed_path
 
     return piano_wav
 
 
-def split_two_hands_midi(raw_midi: pretty_midi.PrettyMIDI, split_pitch: int = 60) -> tuple[pretty_midi.PrettyMIDI, float, int]:
+def transcribe_with_transkun(wav_path: Path, raw_midi_path: Path, ffmpeg_exe: str) -> pretty_midi.PrettyMIDI:
+    env = _utf8_env()
+    ffmpeg_dir = str(Path(ffmpeg_exe).parent)
+    if ffmpeg_dir not in env.get("PATH", ""):
+        env["PATH"] = ffmpeg_dir + os.pathsep + env.get("PATH", "")
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "transkun.transcribe",
+        str(wav_path),
+        str(raw_midi_path),
+        "--device",
+        "cpu",
+    ]
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
+    if proc.returncode != 0 or not raw_midi_path.exists():
+        raise RuntimeError(f"Transkun แกะโน้ตไม่สำเร็จ: {proc.stderr[-500:]}")
+    return pretty_midi.PrettyMIDI(str(raw_midi_path))
+
+
+def split_two_hands_midi(
+    raw_midi: pretty_midi.PrettyMIDI,
+    split_pitch: int = 60,
+    filter_level: str = "normal",
+) -> tuple[pretty_midi.PrettyMIDI, float, int]:
     out = pretty_midi.PrettyMIDI(initial_tempo=120)
     rh = pretty_midi.Instrument(program=0, name="Right Hand")
     lh = pretty_midi.Instrument(program=0, name="Left Hand")
 
-    # Collect valid notes, filtering out ultra-short/ultra-quiet noise
+    if filter_level == "strict":
+        min_dur, min_vel, dedup_gap, max_polyphony = 0.12, 45, 0.10, 6
+    else:
+        min_dur, min_vel, dedup_gap, max_polyphony = 0.08, 32, 0.05, 10
+
+    # 1. Collect valid notes, filtering out ultra-short/ultra-quiet noise (ignore pitch bends)
     raw_notes: list[pretty_midi.Note] = []
     for inst in raw_midi.instruments:
+        if getattr(inst, "is_drum", False):
+            continue
         for n in inst.notes:
             dur = float(n.end) - float(n.start)
             vel = int(n.velocity)
-            if dur < 0.08 or vel < 32:
+            if dur < min_dur or vel < min_vel:
                 continue
             pitch = max(21, min(108, int(n.pitch)))
             raw_notes.append(
                 pretty_midi.Note(
-                    velocity=max(32, min(127, vel)),
+                    velocity=max(min_vel, min(127, vel)),
                     pitch=pitch,
                     start=float(n.start),
                     end=float(n.end),
                 )
             )
 
-    # Deduplicate and resolve overlapping notes on the same pitch
+    # 2. Deduplicate and resolve overlapping notes on the same pitch
     by_pitch: dict[int, list[pretty_midi.Note]] = {}
     for n in raw_notes:
         by_pitch.setdefault(n.pitch, []).append(n)
 
-    cleaned_notes: list[pretty_midi.Note] = []
+    deduped_all: list[pretty_midi.Note] = []
     for pitch_notes in by_pitch.values():
         pitch_notes.sort(key=lambda x: (x.start, -x.velocity))
         deduped: list[pretty_midi.Note] = []
         for n in pitch_notes:
             if deduped:
                 prev = deduped[-1]
-                if n.start - prev.start < 0.05:
-                    # Keep the louder/longer duplicate onset
+                if n.start - prev.start < dedup_gap:
                     if n.velocity > prev.velocity:
                         deduped[-1] = n
                     continue
                 if n.start < prev.end:
                     prev.end = n.start - 0.015
-                    if prev.end - prev.start < 0.06:
+                    if prev.end - prev.start < min_dur * 0.75:
                         deduped.pop()
             deduped.append(n)
-        cleaned_notes.extend(deduped)
+        deduped_all.extend(deduped)
 
-    for note in cleaned_notes:
+    # 3. Polyphony limiter: keep at most `max_polyphony` simultaneous notes (loudest survive)
+    deduped_all.sort(key=lambda x: (x.start, -x.velocity))
+    survived: list[pretty_midi.Note] = []
+    active: list[pretty_midi.Note] = []
+
+    for n in deduped_all:
+        active = [a for a in active if a.end > n.start + 0.005]
+        active.append(n)
+        survived.append(n)
+
+        while len(active) > max_polyphony:
+            active.sort(key=lambda a: (a.velocity, a.end - a.start))
+            victim = active.pop(0)
+            if victim.start < n.start and (n.start - victim.start) >= min_dur:
+                victim.end = n.start - 0.015
+            else:
+                if victim in survived:
+                    survived.remove(victim)
+
+    for note in survived:
         if note.pitch >= split_pitch:
             rh.notes.append(note)
         else:
@@ -392,6 +456,9 @@ def transcribe_file(
     split_pitch: int = 60,
     start_time: str = "",
     end_time: str = "",
+    engine: str = "basic_pitch",
+    filter_level: str = "normal",
+    stem_mode: str = "piano",
 ) -> dict:
     ffmpeg_exe = find_ffmpeg()
     if not ffmpeg_exe:
@@ -426,13 +493,14 @@ def transcribe_file(
 
         emit(12, "ffmpeg", "กำลังดึงเสียงจากไฟล์ด้วย FFmpeg...")
         is_full = mode == "full"
+        use_stereo = is_full or engine == "transkun"
         extracted_wav = job_tmp / "audio_input.wav"
         extract_audio_ffmpeg(
             ffmpeg_exe=ffmpeg_exe,
             input_path=media_path,
             wav_path=extracted_wav,
-            stereo=is_full,
-            sample_rate=44100 if is_full else 22050,
+            stereo=use_stereo,
+            sample_rate=44100 if use_stereo else 22050,
             start_sec=start_sec,
             end_sec=end_sec,
         )
@@ -442,28 +510,35 @@ def transcribe_file(
             emit(25, "demucs", "กำลังแยกแทร็กเปียโนออกจากเสียงร้อง/กลองด้วย Demucs (CPU)...")
             demucs_out = job_tmp / "demucs_out"
             demucs_out.mkdir(parents=True, exist_ok=True)
-            target_wav = separate_piano_demucs(extracted_wav, demucs_out)
+            target_wav = separate_piano_demucs(extracted_wav, demucs_out, stem_mode=stem_mode)
             emit(65, "demucs", "แยกแทร็กเปียโนสำเร็จ กำลังเตรียมแกะโน้ต...")
         else:
             emit(35, "prepare", "เตรียมไฟล์เสียงเปียโนเดี่ยวเรียบร้อย กำลังโหลดโมเดลแกะโน้ต...")
 
-        emit(70, "basic_pitch", "กำลังแกะโน้ตเป็นไฟล์ MIDI ด้วย basic-pitch (ONNX CPU)...")
-        from basic_pitch.inference import Model, predict
+        if engine == "transkun":
+            emit(70, "transkun", "กำลังแกะโน้ตด้วย Transkun (เปียโนเฉพาะทาง CPU)...")
+            midi_data = transcribe_with_transkun(target_wav, job_tmp / "transkun_raw.mid", ffmpeg_exe)
+        else:
+            emit(70, "basic_pitch", "กำลังแกะโน้ตเป็นไฟล์ MIDI ด้วย basic-pitch (ONNX CPU)...")
+            from basic_pitch.inference import Model, predict
 
-        onnx_path = find_onnx_model_path()
-        model = Model(str(onnx_path))
-        _, midi_data, _ = predict(
-            str(target_wav),
-            model_or_model_path=model,
-            onset_threshold=0.55,
-            frame_threshold=0.35,
-            minimum_note_length=80.0,
-            minimum_frequency=27.5,
-            maximum_frequency=4186.0,
+            onnx_path = find_onnx_model_path()
+            model = Model(str(onnx_path))
+            _, midi_data, _ = predict(
+                str(target_wav),
+                model_or_model_path=model,
+                onset_threshold=0.60,
+                frame_threshold=0.45,
+                minimum_note_length=120.0,
+                minimum_frequency=27.5,
+                maximum_frequency=4186.0,
+                multiple_pitch_bends=False,
+            )
+
+        emit(90, "postprocess", "กำลังกรองโน้ตขยะ จัดแยกมือซ้าย/ขวา และบันทึกไฟล์ MIDI...")
+        clean_midi, duration, note_count = split_two_hands_midi(
+            midi_data, split_pitch=split_pitch, filter_level=filter_level
         )
-
-        emit(90, "postprocess", "กำลังจัดแยกมือซ้าย/ขวา และบันทึกไฟล์ MIDI...")
-        clean_midi, duration, note_count = split_two_hands_midi(midi_data, split_pitch=split_pitch)
         if note_count == 0:
             raise RuntimeError("ไม่พบโน้ตเปียโนในไฟล์นี้ ลองเปลี่ยนโหมดหรือตรวจสอบระดับเสียงในคลิป")
 
@@ -482,6 +557,8 @@ def transcribe_file(
             "duration": duration,
             "noteCount": note_count,
             "mode": mode,
+            "engine": engine,
+            "filterLevel": filter_level,
             "addedAt": datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
         update_songs_index(entry)
@@ -502,6 +579,9 @@ def main() -> int:
     parser.add_argument("--split-pitch", type=int, default=60)
     parser.add_argument("--start-time", default="", help="Optional start time (e.g. 0:30)")
     parser.add_argument("--end-time", default="", help="Optional end time (e.g. 1:45)")
+    parser.add_argument("--engine", choices=["basic_pitch", "transkun"], default="basic_pitch")
+    parser.add_argument("--filter-level", choices=["normal", "strict"], default="normal")
+    parser.add_argument("--stem-mode", choices=["piano", "other_mix"], default="piano")
     args = parser.parse_args()
 
     if not args.input and not args.url:
@@ -519,6 +599,9 @@ def main() -> int:
             split_pitch=args.split_pitch,
             start_time=args.start_time,
             end_time=args.end_time,
+            engine=args.engine,
+            filter_level=args.filter_level,
+            stem_mode=args.stem_mode,
         )
         return 0
     except Exception as exc:

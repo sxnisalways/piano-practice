@@ -351,6 +351,33 @@
 
         <div class="form-row">
           <label class="field">
+            เอนจินแกะโน้ต
+            <select id="engineSelect">
+              <option value="basic_pitch" selected>⚡ basic-pitch (เร็ว — ONNX CPU)</option>
+              <option value="transkun">🎹 Transkun (เปียโนเฉพาะทาง / แม่นกว่า)</option>
+            </select>
+          </label>
+          <label class="field">
+            ระดับการกรองโน้ต (Post-process)
+            <select id="filterLevelSelect">
+              <option value="normal" selected>ปกติ</option>
+              <option value="strict">เข้ม (ลดโน้ตรัว — จำกัดไม่เกิน 6 โน้ตพร้อมกัน)</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="stemModeRow" style="display:none;">
+          <label class="field">
+            แทร็กที่ใช้แกะในโหมดเพลงเต็ม (ตัดเสียงร้องและกลองออกหมดแล้ว)
+            <select id="stemModeSelect">
+              <option value="piano" selected>แทร็กเปียโนเฉพาะ (htdemucs_6s piano)</option>
+              <option value="other_mix">แทร็กดนตรีไร้ร้อง/ไร้กลอง (piano + other)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label class="field">
             ชื่อเพลง
             <input id="titleInput" type="text" placeholder="เช่น Canon in D" />
           </label>
@@ -410,6 +437,10 @@
     const artistInput = document.getElementById('artistInput');
     const difficultySelect = document.getElementById('difficultySelect');
     const splitSelect = document.getElementById('splitSelect');
+    const engineSelect = document.getElementById('engineSelect');
+    const filterLevelSelect = document.getElementById('filterLevelSelect');
+    const stemModeRow = document.getElementById('stemModeRow');
+    const stemModeSelect = document.getElementById('stemModeSelect');
     const btnStart = document.getElementById('btnStart');
     const btnPublish = document.getElementById('btnPublish');
     const progressWrap = document.getElementById('progressWrap');
@@ -444,6 +475,8 @@
       radio.addEventListener('change', () => {
         document.getElementById('cardSolo').classList.toggle('active', radio.value === 'solo' && radio.checked);
         document.getElementById('cardFull').classList.toggle('active', radio.value === 'full' && radio.checked);
+        const modeVal = document.querySelector('input[name="mode"]:checked').value;
+        stemModeRow.style.display = modeVal === 'full' ? 'block' : 'none';
       });
     });
 
@@ -476,10 +509,11 @@
         const data = await res.json();
         const ff = data.ffmpeg ? '<span class="badge-ok">✓ FFmpeg พร้อม</span>' : '<span class="badge-warn">⚠ ไม่พบ FFmpeg</span>';
         const yt = data.ytdlp ? '<span class="badge-ok">✓ yt-dlp พร้อม</span>' : '<span class="badge-warn">⚠ ไม่พบ yt-dlp</span>';
+        const tk = data.transkun ? '<span class="badge-ok">✓ Transkun พร้อม</span>' : '<span class="badge-warn">⚠ ไม่พบ Transkun</span>';
         const git = data.git?.remote
           ? `<span class="badge-ok">✓ Git พร้อมส่ง (${data.git.remoteUrl})</span>`
           : '<span class="badge-warn">⚠ ยังไม่ได้ผูก GitHub Remote (ดูวิธีใน README.md)</span>';
-        statusLine.innerHTML = `${ff} | ${yt} | ${git}`;
+        statusLine.innerHTML = `${ff} | ${yt} | ${tk} | ${git}`;
       } catch (_) {}
     }
 
@@ -543,6 +577,9 @@
       fd.append('split_pitch', splitSelect.value);
       fd.append('start_time', startTimeInput.value.trim());
       fd.append('end_time', endTimeInput.value.trim());
+      fd.append('engine', engineSelect.value);
+      fd.append('filter_level', filterLevelSelect.value);
+      fd.append('stem_mode', stemModeSelect.value);
 
       btnStart.disabled = true;
       progressWrap.classList.add('visible');

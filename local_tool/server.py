@@ -112,6 +112,9 @@ def run_transcription_job(
     split_pitch: int,
     start_time: str,
     end_time: str,
+    engine: str,
+    filter_level: str,
+    stem_mode: str,
 ) -> None:
     with WORKER_LOCK:
         with JOBS_LOCK:
@@ -135,6 +138,12 @@ def run_transcription_job(
             start_time,
             "--end-time",
             end_time,
+            "--engine",
+            engine,
+            "--filter-level",
+            filter_level,
+            "--stem-mode",
+            stem_mode,
         ]
         if url:
             cmd.extend(["--url", url])
@@ -212,6 +221,7 @@ def api_status():
     return {
         "ffmpeg": find_ffmpeg() is not None,
         "ytdlp": importlib.util.find_spec("yt_dlp") is not None,
+        "transkun": importlib.util.find_spec("transkun") is not None,
         "git": get_git_status(),
         "songCount": len(read_songs_index()),
     }
@@ -250,7 +260,16 @@ async def api_transcribe(
     split_pitch: int = Form(60),
     start_time: str = Form(""),
     end_time: str = Form(""),
+    engine: str = Form("basic_pitch"),
+    filter_level: str = Form("normal"),
+    stem_mode: str = Form("piano"),
 ):
+    if engine not in {"basic_pitch", "transkun"}:
+        raise HTTPException(status_code=400, detail="เอนจินแกะโน้ตไม่ถูกต้อง")
+    if filter_level not in {"normal", "strict"}:
+        raise HTTPException(status_code=400, detail="ระดับการกรองโน้ตไม่ถูกต้อง")
+    if stem_mode not in {"piano", "other_mix"}:
+        raise HTTPException(status_code=400, detail="โหมดแทร็กแยกเสียงไม่ถูกต้อง")
     clean_start = start_time.strip()
     clean_end = end_time.strip()
     try:
@@ -302,7 +321,21 @@ async def api_transcribe(
 
     t = threading.Thread(
         target=run_transcription_job,
-        args=(job_id, upload_path, clean_url, final_title, artist, difficulty, mode, split_pitch, clean_start, clean_end),
+        args=(
+            job_id,
+            upload_path,
+            clean_url,
+            final_title,
+            artist,
+            difficulty,
+            mode,
+            split_pitch,
+            clean_start,
+            clean_end,
+            engine,
+            filter_level,
+            stem_mode,
+        ),
         daemon=True,
     )
     t.start()

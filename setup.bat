@@ -65,6 +65,7 @@ local_tool\.venv\Scripts\pip.exe install "torch==2.5.1+cpu" "torchaudio==2.5.1+c
 local_tool\.venv\Scripts\pip.exe install -r local_tool\requirements.txt
 local_tool\.venv\Scripts\pip.exe install demucs --no-deps
 local_tool\.venv\Scripts\pip.exe install basic-pitch --no-deps
+local_tool\.venv\Scripts\pip.exe install transkun --no-deps
 
 echo.
 echo Generating sample songs and icons...
