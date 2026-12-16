@@ -141,13 +141,13 @@ export class FallingNotesController {
     this.btnLeftHand.addEventListener('click', () => {
       this.leftHandOn = !this.leftHandOn;
       this.btnLeftHand.classList.toggle('active', this.leftHandOn);
-      this.audio.releaseAllSongNotes();
+      this.audio.releaseAll();
     });
 
     this.btnRightHand.addEventListener('click', () => {
       this.rightHandOn = !this.rightHandOn;
       this.btnRightHand.classList.toggle('active', this.rightHandOn);
-      this.audio.releaseAllSongNotes();
+      this.audio.releaseAll();
     });
 
     this.labelSelect.addEventListener('change', () => {
@@ -272,14 +272,39 @@ export class FallingNotesController {
     }
 
     parsed.sort((a, b) => a.time - b.time || a.midi - b.midi);
-    this.notes = parsed;
-    this.duration = parsed.length ? Math.max(...parsed.map((n) => n.end)) + 0.5 : 0;
 
+    // Clean overlapping or duplicate same-pitch notes so audio never stacks/muddies
+    const cleaned = [];
+    const lastByPitch = new Map();
+    for (const n of parsed) {
+      const prev = lastByPitch.get(n.midi);
+      if (prev) {
+        if (n.time - prev.time < 0.04) {
+          if (n.velocity > prev.velocity) {
+            prev.velocity = n.velocity;
+            prev.end = Math.max(prev.end, n.end);
+            prev.duration = prev.end - prev.time;
+          }
+          continue;
+        }
+        if (n.time < prev.end) {
+          prev.end = Math.max(prev.time + 0.04, n.time - 0.015);
+          prev.duration = prev.end - prev.time;
+        }
+      }
+      lastByPitch.set(n.midi, n);
+      cleaned.push(n);
+    }
+
+    this.notes = cleaned;
+    this.duration = cleaned.length ? Math.max(...cleaned.map((n) => n.end)) + 0.5 : 0;
+
+    this.audio.releaseAll();
     this.loopA = null;
     this.loopB = null;
     this.seekBar.max = String(Math.max(1, this.duration));
     this.totalTimeText.textContent = this._formatTime(this.duration);
-    this.emptyHint.classList.toggle('hidden', parsed.length > 0);
+    this.emptyHint.classList.toggle('hidden', cleaned.length > 0);
     this._updateLoopUI();
     this.seekTo(0);
   }
@@ -301,7 +326,7 @@ export class FallingNotesController {
 
   pause() {
     this.isPlaying = false;
-    this.audio.releaseAllSongNotes();
+    this.audio.releaseAll();
     this.activeSongNoteIds.clear();
     this._updatePlayButton();
   }
@@ -309,7 +334,7 @@ export class FallingNotesController {
   seekTo(timeSec) {
     const clamped = Math.max(0, Math.min(this.duration, timeSec));
     this.currentTime = clamped;
-    this.audio.releaseAllSongNotes();
+    this.audio.releaseAll();
     this.activeSongNoteIds.clear();
     this.triggeredIds.clear();
     this._clearWaitState();
@@ -457,16 +482,21 @@ export class FallingNotesController {
   _processAudioEvents() {
     const t = this.currentTime;
 
+    // Pass 1: Release finished notes first
+    for (const n of this.notes) {
+      if (this.activeSongNoteIds.has(n.id) && n.end <= t) {
+        this.activeSongNoteIds.delete(n.id);
+        this.audio.noteOff(n.midi, 'song');
+      }
+    }
+
+    // Pass 2: Trigger newly started notes (each note ID triggered once)
     for (const n of this.notes) {
       if (!this._isHandEnabled(n.hand)) continue;
-
       if (!this.triggeredIds.has(n.id) && n.time <= t && n.end > t) {
         this.triggeredIds.add(n.id);
         this.activeSongNoteIds.add(n.id);
         this.audio.noteOn(n.midi, n.velocity, 'song');
-      } else if (this.activeSongNoteIds.has(n.id) && n.end <= t) {
-        this.activeSongNoteIds.delete(n.id);
-        this.audio.noteOff(n.midi, 'song');
       }
     }
   }

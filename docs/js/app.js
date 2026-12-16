@@ -29,6 +29,7 @@ const keyboard = new PianoKeyboard(document.getElementById('pianoKeyboard'), {
 
 const fallingController = new FallingNotesController({ audio, keyboard });
 const chordController = new ChordTrainerController({ audio, keyboard });
+switchMode('falling');
 
 function handleUserNoteOn(midi, velocity = 0.85, isExternalMidi = false) {
   audio.noteOn(midi, velocity, 'user');
@@ -80,11 +81,12 @@ function switchMode(mode) {
   fallingPanel.classList.toggle('active', mode === 'falling');
   chordPanel.classList.toggle('active', mode === 'chords');
 
+  audio.releaseAll();
   keyboard.clearAllHighlights();
+  chordController.setActive(mode === 'chords');
 
   if (mode === 'chords') {
     fallingController.pause();
-    chordController.refresh();
   } else {
     fallingController._resizeCanvas();
   }

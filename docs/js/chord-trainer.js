@@ -46,10 +46,20 @@ export class ChordTrainerController {
 
     this.targetMidis = [];
     this.fingerMap = new Map();
+    this.isActive = false;
 
     this._buildUI();
     this._bindEvents();
     this.refresh();
+  }
+
+  setActive(active) {
+    this.isActive = Boolean(active);
+    if (this.isActive) {
+      this.refresh();
+    } else {
+      this.keyboard.clearAllHighlights();
+    }
   }
 
   _buildUI() {
@@ -239,10 +249,13 @@ export class ChordTrainerController {
     this.notesEl.textContent = `${enList} (${thList})`;
     this.fingersEl.textContent = fingerSummary;
 
-    this.evaluatePressedNotes();
+    if (this.isActive) {
+      this.evaluatePressedNotes();
+    }
   }
 
   evaluatePressedNotes() {
+    if (!this.isActive) return;
     const pressed = this.keyboard.userPressed;
     const targetPitchClasses = new Set(this.targetMidis.map((m) => ((m % 12) + 12) % 12));
 

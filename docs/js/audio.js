@@ -43,6 +43,8 @@ export class PianoAudio {
 
     this.fallbackSynth = null;
     this.sampler = null;
+    this.compressor = null;
+    this.limiter = null;
 
     this.activeSongNotes = new Set();
     this.activeUserNotes = new Set();
@@ -54,17 +56,25 @@ export class PianoAudio {
     if (this.fallbackSynth || typeof window.Tone === 'undefined') return;
     const Tone = window.Tone;
 
+    this.limiter = new Tone.Limiter(-2).toDestination();
+    this.compressor = new Tone.Compressor({
+      threshold: -18,
+      ratio: 3.5,
+      attack: 0.005,
+      release: 0.15,
+    }).connect(this.limiter);
+
     this.fallbackSynth = new Tone.PolySynth(Tone.Synth, {
       maxPolyphony: 32,
       oscillator: { type: 'triangle' },
-      envelope: { attack: 0.01, decay: 0.35, sustain: 0.25, release: 0.8 },
-    }).toDestination();
-    this.fallbackSynth.volume.value = -6;
+      envelope: { attack: 0.01, decay: 0.3, sustain: 0.2, release: 0.4 },
+    }).connect(this.compressor);
+    this.fallbackSynth.volume.value = -10;
 
     this.sampler = new Tone.Sampler({
       urls: SALAMANDER_URLS,
       baseUrl: SALAMANDER_BASE_URL,
-      release: 1.2,
+      release: 0.45,
       onload: () => {
         this.samplerLoaded = true;
         this._emitStatus();
@@ -73,8 +83,8 @@ export class PianoAudio {
         this.samplerLoaded = false;
         this._emitStatus();
       },
-    }).toDestination();
-    this.sampler.volume.value = -2;
+    }).connect(this.compressor);
+    this.sampler.volume.value = -6;
   }
 
   async unlock() {
@@ -117,9 +127,15 @@ export class PianoAudio {
     if (!inst) return;
 
     const noteName = midiToNoteName(midi, 'en', true);
-    const vel = Math.max(0.08, Math.min(1, velocity));
+    const vel =
+      source === 'song'
+        ? Math.max(0.12, Math.min(0.75, velocity * 0.78))
+        : Math.max(0.08, Math.min(1, velocity));
 
     try {
+      if (source === 'song' && this.activeSongNotes.has(midi)) {
+        inst.triggerRelease(noteName);
+      }
       inst.triggerAttack(noteName, undefined, vel);
       if (source === 'song') {
         this.activeSongNotes.add(midi);
@@ -174,7 +190,30 @@ export class PianoAudio {
     }
   }
 
+  releaseAll() {
+    this.activeSongNotes.clear();
+    this.activeUserNotes.clear();
+    this.sustainedNotes.clear();
+    try {
+      this.sampler?.releaseAll();
+    } catch (_) {}
+    try {
+      this.fallbackSynth?.releaseAll();
+    } catch (_) {}
+  }
+
   releaseAllSongNotes() {
+    if (this.activeUserNotes.size === 0 && this.sustainedNotes.size === 0) {
+      this.activeSongNotes.clear();
+      try {
+        this.sampler?.releaseAll();
+      } catch (_) {}
+      try {
+        this.fallbackSynth?.releaseAll();
+      } catch (_) {}
+      return;
+    }
+
     const inst = this._getInstrument();
     if (!inst) {
       this.activeSongNotes.clear();

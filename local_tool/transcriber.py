@@ -310,22 +310,53 @@ def split_two_hands_midi(raw_midi: pretty_midi.PrettyMIDI, split_pitch: int = 60
     rh = pretty_midi.Instrument(program=0, name="Right Hand")
     lh = pretty_midi.Instrument(program=0, name="Left Hand")
 
+    # Collect valid notes, filtering out ultra-short/ultra-quiet noise
+    raw_notes: list[pretty_midi.Note] = []
     for inst in raw_midi.instruments:
         for n in inst.notes:
-            dur = n.end - n.start
-            if dur < 0.05:
+            dur = float(n.end) - float(n.start)
+            vel = int(n.velocity)
+            if dur < 0.08 or vel < 32:
                 continue
             pitch = max(21, min(108, int(n.pitch)))
-            note = pretty_midi.Note(
-                velocity=max(30, min(127, int(n.velocity))),
-                pitch=pitch,
-                start=float(n.start),
-                end=float(n.end),
+            raw_notes.append(
+                pretty_midi.Note(
+                    velocity=max(32, min(127, vel)),
+                    pitch=pitch,
+                    start=float(n.start),
+                    end=float(n.end),
+                )
             )
-            if pitch >= split_pitch:
-                rh.notes.append(note)
-            else:
-                lh.notes.append(note)
+
+    # Deduplicate and resolve overlapping notes on the same pitch
+    by_pitch: dict[int, list[pretty_midi.Note]] = {}
+    for n in raw_notes:
+        by_pitch.setdefault(n.pitch, []).append(n)
+
+    cleaned_notes: list[pretty_midi.Note] = []
+    for pitch_notes in by_pitch.values():
+        pitch_notes.sort(key=lambda x: (x.start, -x.velocity))
+        deduped: list[pretty_midi.Note] = []
+        for n in pitch_notes:
+            if deduped:
+                prev = deduped[-1]
+                if n.start - prev.start < 0.05:
+                    # Keep the louder/longer duplicate onset
+                    if n.velocity > prev.velocity:
+                        deduped[-1] = n
+                    continue
+                if n.start < prev.end:
+                    prev.end = n.start - 0.015
+                    if prev.end - prev.start < 0.06:
+                        deduped.pop()
+            deduped.append(n)
+        cleaned_notes.extend(deduped)
+
+    for note in cleaned_notes:
+        if note.pitch >= split_pitch:
+            rh.notes.append(note)
+        else:
+            lh.notes.append(note)
 
     rh.notes.sort(key=lambda x: (x.start, x.pitch))
     lh.notes.sort(key=lambda x: (x.start, x.pitch))
@@ -424,9 +455,9 @@ def transcribe_file(
         _, midi_data, _ = predict(
             str(target_wav),
             model_or_model_path=model,
-            onset_threshold=0.5,
-            frame_threshold=0.3,
-            minimum_note_length=60.0,
+            onset_threshold=0.55,
+            frame_threshold=0.35,
+            minimum_note_length=80.0,
             minimum_frequency=27.5,
             maximum_frequency=4186.0,
         )

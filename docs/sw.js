@@ -1,4 +1,4 @@
-const CACHE_NAME = 'piano-hybrid-v1';
+const CACHE_NAME = 'piano-hybrid-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -70,9 +70,14 @@ self.addEventListener('fetch', (event) => {
   }
 
   const isSongData = url.pathname.includes('/songs/') || url.pathname.endsWith('.mid') || url.pathname.endsWith('index.json');
-  const isHtml = request.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('/');
+  const isCodeOrHtml =
+    request.mode === 'navigate' ||
+    url.pathname.endsWith('.html') ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.css') ||
+    url.pathname.endsWith('/');
 
-  if (isSongData || isHtml) {
+  if (isSongData || isCodeOrHtml) {
     event.respondWith(networkFirst(request));
   } else {
     event.respondWith(cacheFirst(request));
