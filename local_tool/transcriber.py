@@ -620,14 +620,14 @@ def split_two_hands_midi(
     split_pitch: int = 60,
     filter_level: str = "normal",
 ) -> tuple[pretty_midi.PrettyMIDI, float, int]:
-    out = pretty_midi.PrettyMIDI(initial_tempo=120)
+    out = pretty_midi.PrettyMIDI(resolution=480, initial_tempo=120)
     rh = pretty_midi.Instrument(program=0, name="Right Hand")
     lh = pretty_midi.Instrument(program=0, name="Left Hand")
 
     if filter_level == "strict":
         min_dur, min_vel, dedup_gap, max_polyphony = 0.12, 45, 0.10, 6
     else:
-        min_dur, min_vel, dedup_gap, max_polyphony = 0.08, 32, 0.05, 10
+        min_dur, min_vel, dedup_gap, max_polyphony = 0.05, 20, 0.04, 12
 
     # 1. Collect valid notes, filtering out ultra-short/ultra-quiet noise (ignore pitch bends)
     raw_notes: list[pretty_midi.Note] = []
@@ -766,7 +766,7 @@ def transcribe_file(
         else:
             raise ValueError("กรุณาระบุไฟล์หรือลิงก์ที่ต้องการแกะโน้ต")
 
-        emit(12, "ffmpeg", "กำลังดึงเสียงจากไฟล์ด้วย FFmpeg...")
+        emit(12, "ffmpeg", "กำลังดึงเสียงเป็น WAV 44100 Hz ด้วย FFmpeg...")
         is_full = mode in ("full", "piano_cover")
         use_stereo = is_full or engine == "transkun"
         extracted_wav = job_tmp / "audio_input.wav"
@@ -775,7 +775,7 @@ def transcribe_file(
             input_path=media_path,
             wav_path=extracted_wav,
             stereo=use_stereo,
-            sample_rate=44100 if use_stereo else 22050,
+            sample_rate=44100,
             start_sec=start_sec,
             end_sec=end_sec,
         )
@@ -821,12 +821,15 @@ def transcribe_file(
 
                 onnx_path = find_onnx_model_path()
                 model = Model(str(onnx_path))
+                onset_th = 0.60 if filter_level == "strict" else 0.50
+                frame_th = 0.45 if filter_level == "strict" else 0.30
+                min_len_ms = 120.0 if filter_level == "strict" else 50.0
                 _, midi_data, _ = predict(
                     str(target_wav),
                     model_or_model_path=model,
-                    onset_threshold=0.60,
-                    frame_threshold=0.45,
-                    minimum_note_length=120.0,
+                    onset_threshold=onset_th,
+                    frame_threshold=frame_th,
+                    minimum_note_length=min_len_ms,
                     minimum_frequency=27.5,
                     maximum_frequency=4186.0,
                     multiple_pitch_bends=False,

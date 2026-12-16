@@ -217,7 +217,11 @@ export class FallingNotesController {
   }
 
   loadMidiArrayBuffer(arrayBuffer, _name = '') {
-    if (typeof window.Midi === 'undefined') return;
+    if (typeof window.Midi === 'undefined') {
+      this.emptyHint.textContent = 'ไม่สามารถโหลดไลบรารี @tonejs/midi ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วรีเฟรชหน้าเว็บ';
+      this.emptyHint.classList.remove('hidden');
+      return;
+    }
     this.pause();
 
     const midi = new window.Midi(arrayBuffer);
@@ -341,7 +345,7 @@ export class FallingNotesController {
 
     // Mark earlier notes as already triggered/completed so seeking doesn't replay old notes
     for (const n of this.notes) {
-      if (n.time < clamped - 0.03) {
+      if (n.time < clamped - 0.015) {
         this.triggeredIds.add(n.id);
         this.waitState.completedIds.add(n.id);
       }
@@ -411,10 +415,11 @@ export class FallingNotesController {
 
   tick(nowTs) {
     if (!this.lastFrameTs) this.lastFrameTs = nowTs;
-    const dt = Math.min(0.05, (nowTs - this.lastFrameTs) / 1000);
+    const dt = Math.min(0.25, (nowTs - this.lastFrameTs) / 1000);
     this.lastFrameTs = nowTs;
 
     if (this.isPlaying && !this.waitState.waiting) {
+      const prevTime = this.currentTime;
       this.currentTime += dt * this.speed;
 
       // A-B Loop check
@@ -452,7 +457,7 @@ export class FallingNotesController {
         }
       }
 
-      this._processAudioEvents();
+      this._processAudioEvents(prevTime);
       this.seekBar.value = String(this.currentTime);
       this.currentTimeText.textContent = this._formatTime(this.currentTime);
     }
@@ -479,7 +484,7 @@ export class FallingNotesController {
     return cluster;
   }
 
-  _processAudioEvents() {
+  _processAudioEvents(prevTime = this.currentTime) {
     const t = this.currentTime;
 
     // Pass 1: Release finished notes first
@@ -493,10 +498,14 @@ export class FallingNotesController {
     // Pass 2: Trigger newly started notes (each note ID triggered once)
     for (const n of this.notes) {
       if (!this._isHandEnabled(n.hand)) continue;
-      if (!this.triggeredIds.has(n.id) && n.time <= t && n.end > t) {
+      if (!this.triggeredIds.has(n.id) && n.time <= t && n.end > prevTime) {
         this.triggeredIds.add(n.id);
-        this.activeSongNoteIds.add(n.id);
-        this.audio.noteOn(n.midi, n.velocity, 'song');
+        if (n.end > t) {
+          this.activeSongNoteIds.add(n.id);
+          this.audio.noteOn(n.midi, n.velocity, 'song');
+        } else {
+          this.audio.triggerShortSongNote(n.midi, n.velocity, Math.max(0.06, n.duration));
+        }
       }
     }
   }

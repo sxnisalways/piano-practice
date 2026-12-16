@@ -1,4 +1,4 @@
-const CACHE_NAME = 'piano-hybrid-v2';
+const CACHE_NAME = 'piano-hybrid-v3';
 const SHELL_ASSETS = [
   './',
   './index.html',

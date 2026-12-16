@@ -55,6 +55,7 @@ export class PianoAudio {
   initInstruments() {
     if (this.fallbackSynth || typeof window.Tone === 'undefined') return;
     const Tone = window.Tone;
+    Tone.context.lookAhead = 0.02;
 
     this.limiter = new Tone.Limiter(-2).toDestination();
     this.compressor = new Tone.Compressor({
@@ -146,6 +147,20 @@ export class PianoAudio {
     } catch (_) {
       // Ignore out-of-polyphony transient errors
     }
+  }
+
+  triggerShortSongNote(midi, velocity = 0.8, durationSec = 0.08) {
+    if (!this.unlocked) {
+      this.unlock();
+    }
+    if (this.songMuted) return;
+    const inst = this._getInstrument();
+    if (!inst) return;
+    const noteName = midiToNoteName(midi, 'en', true);
+    const vel = Math.max(0.12, Math.min(0.75, velocity * 0.78));
+    try {
+      inst.triggerAttackRelease(noteName, Math.max(0.05, durationSec), undefined, vel);
+    } catch (_) {}
   }
 
   noteOff(midi, source = 'user') {
