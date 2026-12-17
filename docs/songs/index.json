@@ -1,17 +1,56 @@
 {
   "songs": [
     {
-      "id": "song-6611f3",
+      "id": "cocktail-feat-official-mv-bffa46",
+      "title": "งานเต้นรำในคืนพระจันทร์เต็มดวง - Cocktail feat. นิว นภัสสร (Official MV)",
+      "artist": "GMM GRAMMY OFFICIAL",
+      "difficulty": "ปานกลาง",
+      "file": "songs/cocktail-feat-official-mv-bffa46.mid",
+      "duration": 19.98,
+      "noteCount": 93,
+      "mode": "solo",
+      "engine": "transkun",
+      "filterLevel": "normal",
+      "addedAt": "2026-12-18 00:41"
+    },
+    {
+      "id": "song-f5d606",
+      "title": "ชาตินี้",
+      "artist": "ThreeManDownOfficial",
+      "difficulty": "ปานกลาง",
+      "file": "songs/song-f5d606.mid",
+      "duration": 198.8,
+      "noteCount": 644,
+      "mode": "full",
+      "engine": "transkun",
+      "filterLevel": "normal",
+      "addedAt": "2026-12-18 00:28"
+    },
+    {
+      "id": "guncharlie-7-feat-kow-fellow-fellow--3a3a88",
+      "title": "guncharlie - 7 นาทีสุดท้าย feat. Kow fellow fellow [Official Visualizer]",
+      "artist": "Kicks Records",
+      "difficulty": "ปานกลาง",
+      "file": "songs/guncharlie-7-feat-kow-fellow-fellow--3a3a88.mid",
+      "duration": 10.99,
+      "noteCount": 45,
+      "mode": "solo",
+      "engine": "transkun",
+      "filterLevel": "normal",
+      "addedAt": "2026-12-17 23:25"
+    },
+    {
+      "id": "song-026ebe",
       "title": "ยังไงก็ไม่เลิกกัน",
       "artist": "ThreeManDownOfficial",
       "difficulty": "ปานกลาง",
-      "file": "songs/song-6611f3.mid",
-      "duration": 15.89,
-      "noteCount": 98,
+      "file": "songs/song-026ebe.mid",
+      "duration": 15.99,
+      "noteCount": 75,
       "mode": "solo",
-      "engine": "basic_pitch",
+      "engine": "transkun",
       "filterLevel": "normal",
-      "addedAt": "2026-12-17 22:59"
+      "addedAt": "2026-12-17 23:18"
     },
     {
       "id": "canon-in-c",
