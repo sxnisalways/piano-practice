@@ -615,23 +615,354 @@ def transcribe_with_transkun(wav_path: Path, raw_midi_path: Path, ffmpeg_exe: st
     return pretty_midi.PrettyMIDI(str(raw_midi_path))
 
 
+def _clone_note(n: pretty_midi.Note, start: float | None = None, end: float | None = None, velocity: int | None = None) -> pretty_midi.Note:
+    cloned = pretty_midi.Note(
+        velocity=int(n.velocity if velocity is None else velocity),
+        pitch=int(n.pitch),
+        start=float(n.start if start is None else start),
+        end=float(n.end if end is None else end),
+    )
+    if hasattr(n, "_hand"):
+        cloned._hand = n._hand  # type: ignore[attr-defined]
+    return cloned
+
+
+def apply_sustain_pedal(raw_midi: pretty_midi.PrettyMIDI) -> pretty_midi.PrettyMIDI:
+    """Extend note durations using CC64 (>=64 down, <64 up) without altering MIDI if no CC64 exists."""
+    non_drum_cc64: list[pretty_midi.ControlChange] = []
+    for inst in raw_midi.instruments:
+        if getattr(inst, "is_drum", False):
+            continue
+        for cc in inst.control_changes:
+            if cc.number == 64:
+                non_drum_cc64.append(cc)
+
+    if not non_drum_cc64:
+        return raw_midi
+
+    non_drum_cc64.sort(key=lambda c: c.time)
+    tempo_times, tempo_bpms = raw_midi.get_tempo_changes()
+    init_tempo = float(tempo_bpms[0]) if len(tempo_bpms) > 0 else 120.0
+    out = pretty_midi.PrettyMIDI(resolution=raw_midi.resolution, initial_tempo=init_tempo)
+    midi_end = float(raw_midi.get_end_time())
+
+    def _build_intervals(cc_list: list[pretty_midi.ControlChange]) -> list[tuple[float, float]]:
+        intervals: list[tuple[float, float]] = []
+        down_t: float | None = None
+        for cc in sorted(cc_list, key=lambda c: c.time):
+            if cc.value >= 64:
+                if down_t is None:
+                    down_t = float(cc.time)
+            else:
+                if down_t is not None:
+                    if float(cc.time) > down_t:
+                        intervals.append((down_t, float(cc.time)))
+                    down_t = None
+        if down_t is not None and midi_end > down_t:
+            intervals.append((down_t, midi_end))
+        return intervals
+
+    global_intervals = _build_intervals(non_drum_cc64)
+
+    for inst in raw_midi.instruments:
+        new_inst = pretty_midi.Instrument(
+            program=inst.program,
+            is_drum=inst.is_drum,
+            name=inst.name,
+        )
+        if getattr(inst, "is_drum", False):
+            new_inst.notes = [_clone_note(n) for n in inst.notes]
+            new_inst.control_changes = list(inst.control_changes)
+            out.instruments.append(new_inst)
+            continue
+
+        inst_cc64 = [cc for cc in inst.control_changes if cc.number == 64]
+        intervals = _build_intervals(inst_cc64) if inst_cc64 else global_intervals
+
+        by_pitch: dict[int, list[pretty_midi.Note]] = {}
+        for n in inst.notes:
+            by_pitch.setdefault(int(n.pitch), []).append(n)
+
+        extended_notes: list[pretty_midi.Note] = []
+        for pitch_notes in by_pitch.values():
+            pitch_notes.sort(key=lambda x: (x.start, x.end))
+            for idx, n in enumerate(pitch_notes):
+                new_end = float(n.end)
+                nxt = pitch_notes[idx + 1] if idx + 1 < len(pitch_notes) else None
+                for p_start, p_end in intervals:
+                    if p_start <= new_end < p_end:
+                        extended = p_end
+                        if nxt is not None:
+                            extended = min(extended, float(nxt.start) - 0.025)
+                        new_end = max(new_end, extended)
+                        break
+                extended_notes.append(_clone_note(n, end=new_end))
+
+        extended_notes.sort(key=lambda x: (x.start, x.pitch))
+        new_inst.notes = extended_notes
+        out.instruments.append(new_inst)
+
+    return out
+
+
+def filter_octave_ghosts(
+    notes: list[pretty_midi.Note],
+    max_dur: float = 0.180,
+    onset_tol: float = 0.035,
+    vel_ratio: float = 0.70,
+) -> list[pretty_midi.Note]:
+    """Remove short, quiet +1 octave harmonic ghosts triggered alongside a louder lower note."""
+    by_pitch: dict[int, list[pretty_midi.Note]] = {}
+    for n in notes:
+        by_pitch.setdefault(int(n.pitch), []).append(n)
+
+    kept: list[pretty_midi.Note] = []
+    for n in notes:
+        dur = float(n.end) - float(n.start)
+        is_ghost = False
+        if dur < max_dur:
+            for base in by_pitch.get(int(n.pitch) - 12, []):
+                if abs(float(n.start) - float(base.start)) <= onset_tol and n.velocity < vel_ratio * base.velocity:
+                    is_ghost = True
+                    break
+        if not is_ghost:
+            kept.append(_clone_note(n))
+    return kept
+
+
+def merge_same_pitch_fragments(
+    notes: list[pretty_midi.Note],
+    min_dur: float = 0.05,
+    dedup_gap: float = 0.04,
+    short_gap_sec: float = 0.015,
+    soft_gap_sec: float = 0.045,
+    soft_vel_ratio: float = 0.85,
+    soft_max_dur: float = 0.140,
+    overlap_trim_sec: float = 0.020,
+) -> list[pretty_midi.Note]:
+    """Merge fragmented same-pitch notes and trim overlaps cleanly."""
+    by_pitch: dict[int, list[pretty_midi.Note]] = {}
+    for n in notes:
+        by_pitch.setdefault(int(n.pitch), []).append(_clone_note(n))
+
+    merged_all: list[pretty_midi.Note] = []
+    for pitch_notes in by_pitch.values():
+        pitch_notes.sort(key=lambda x: (x.start, -x.velocity))
+        merged: list[pretty_midi.Note] = []
+        for n in pitch_notes:
+            if not merged:
+                merged.append(n)
+                continue
+            prev = merged[-1]
+            if dedup_gap > 0.0 and (n.start - prev.start) < dedup_gap:
+                prev.velocity = max(prev.velocity, n.velocity)
+                prev.end = max(prev.end, n.end)
+                continue
+
+            gap = float(n.start) - float(prev.end)
+            if gap < 0.0:
+                prev.end = float(n.start) - overlap_trim_sec
+                if (prev.end - prev.start) < min_dur * 0.75:
+                    merged.pop()
+                merged.append(n)
+            elif gap < short_gap_sec:
+                prev.end = max(float(prev.end), float(n.end))
+                prev.velocity = max(prev.velocity, n.velocity)
+            elif gap <= soft_gap_sec:
+                dur = float(n.end) - float(n.start)
+                if n.velocity <= prev.velocity * soft_vel_ratio and dur < soft_max_dur:
+                    prev.end = max(float(prev.end), float(n.end))
+                else:
+                    merged.append(n)
+            else:
+                merged.append(n)
+        merged_all.extend(merged)
+
+    merged_all.sort(key=lambda x: (x.start, x.pitch))
+    return merged_all
+
+
+def _is_arpeggio_chain(chain: list[pretty_midi.Note], snap_sec: float) -> bool:
+    """Detect whether a close-onset chain represents a continuous arpeggio/run rather than chord jitter."""
+    slices_map: dict[float, list[int]] = {}
+    for n in chain:
+        key = round(float(n.start), 4)
+        slices_map.setdefault(key, []).append(int(n.pitch))
+
+    if len(slices_map) < 3:
+        return False
+
+    ordered = sorted(slices_map.items(), key=lambda kv: kv[0])
+    span = ordered[-1][0] - ordered[0][0]
+    step_gaps = [ordered[i + 1][0] - ordered[i][0] for i in range(len(ordered) - 1)]
+    rep_pitches = [sum(ps) / len(ps) for _, ps in ordered]
+
+    ascending = all(rep_pitches[i] < rep_pitches[i + 1] for i in range(len(rep_pitches) - 1))
+    descending = all(rep_pitches[i] > rep_pitches[i + 1] for i in range(len(rep_pitches) - 1))
+    is_monotonic = ascending or descending
+
+    if len(ordered) >= 4 and span > snap_sec:
+        return True
+    if is_monotonic and (span > snap_sec or (span >= 0.75 * snap_sec and min(step_gaps) >= 0.015)):
+        return True
+    return False
+
+
+def _split_chord_subclusters(chain: list[pretty_midi.Note], snap_sec: float) -> list[list[pretty_midi.Note]]:
+    """Split a non-arpeggio chain into sub-clusters with unique pitches and span <= snap_sec."""
+    if not chain:
+        return []
+    pitches = [n.pitch for n in chain]
+    has_dup = len(set(pitches)) < len(pitches)
+    span = float(chain[-1].start) - float(chain[0].start)
+
+    if not has_dup and span <= snap_sec:
+        return [chain]
+    if len(chain) == 1:
+        return [chain]
+
+    # Prefer splitting at the largest time gap; if all gaps are 0, split at first duplicate pitch
+    gaps = [float(chain[i + 1].start) - float(chain[i].start) for i in range(len(chain) - 1)]
+    max_gap = max(gaps)
+    if max_gap > 1e-6:
+        split_idx = gaps.index(max_gap) + 1
+    else:
+        seen: set[int] = set()
+        split_idx = len(chain) // 2
+        for i, n in enumerate(chain):
+            if n.pitch in seen:
+                split_idx = max(1, i)
+                break
+            seen.add(n.pitch)
+
+    left = _split_chord_subclusters(chain[:split_idx], snap_sec)
+    right = _split_chord_subclusters(chain[split_idx:], snap_sec)
+    return left + right
+
+
+def snap_chord_onsets(
+    notes: list[pretty_midi.Note],
+    snap_ms: float = 35.0,
+    min_dur: float = 0.05,
+) -> list[pretty_midi.Note]:
+    """Snap staggered cross-pitch chord onsets to cluster median while preserving arpeggios and min duration."""
+    if not notes:
+        return []
+
+    cloned = [_clone_note(n) for n in notes]
+    cloned.sort(key=lambda x: (x.start, x.pitch))
+    if len(cloned) < 2:
+        cloned[0].end = max(float(cloned[0].end), float(cloned[0].start) + min_dur)
+        return cloned
+
+    snap_sec = snap_ms / 1000.0
+    chains: list[list[pretty_midi.Note]] = []
+    cur: list[pretty_midi.Note] = [cloned[0]]
+    for n in cloned[1:]:
+        if float(n.start) - float(cur[-1].start) <= snap_sec:
+            cur.append(n)
+        else:
+            chains.append(cur)
+            cur = [n]
+    chains.append(cur)
+
+    for chain in chains:
+        if _is_arpeggio_chain(chain, snap_sec):
+            continue
+        for sub in _split_chord_subclusters(chain, snap_sec):
+            distinct_t = {round(float(n.start), 4) for n in sub}
+            if len(sub) >= 2 and len(distinct_t) >= 2:
+                median_start = max(0.0, float(np.median([n.start for n in sub])))
+                for n in sub:
+                    n.start = median_start
+                    if float(n.end) < median_start + min_dur:
+                        n.end = median_start + min_dur
+
+    # Guarantee end >= start + min_dur and no same-pitch overlap introduced by snapping
+    by_pitch: dict[int, list[pretty_midi.Note]] = {}
+    for n in cloned:
+        n.end = max(float(n.end), float(n.start) + min_dur)
+        by_pitch.setdefault(int(n.pitch), []).append(n)
+
+    final_notes: list[pretty_midi.Note] = []
+    for pitch_notes in by_pitch.values():
+        pitch_notes.sort(key=lambda x: (x.start, x.end))
+        for i in range(len(pitch_notes) - 1):
+            prev = pitch_notes[i]
+            curr = pitch_notes[i + 1]
+            if prev.end > curr.start - 0.015:
+                if curr.start - 0.015 >= prev.start + min_dur:
+                    prev.end = curr.start - 0.015
+                else:
+                    curr.start = prev.end + 0.015
+                    curr.end = max(float(curr.end), float(curr.start) + min_dur)
+        final_notes.extend(pitch_notes)
+
+    final_notes.sort(key=lambda x: (x.start, x.pitch))
+    return final_notes
+
+
+def limit_polyphony(
+    notes: list[pretty_midi.Note],
+    max_polyphony: int = 14,
+    min_dur: float = 0.05,
+) -> list[pretty_midi.Note]:
+    """Keep at most `max_polyphony` simultaneous notes, protecting the highest and lowest active pitches."""
+    ordered = sorted(notes, key=lambda x: (x.start, -x.velocity))
+    survived: list[pretty_midi.Note] = []
+    active: list[pretty_midi.Note] = []
+
+    for n in ordered:
+        active = [a for a in active if a.end > n.start + 0.005]
+        active.append(n)
+        survived.append(n)
+
+        while len(active) > max_polyphony:
+            highest = max(active, key=lambda a: (a.pitch, a.velocity))
+            lowest = min(active, key=lambda a: (a.pitch, -a.velocity))
+            protected_ids = {id(highest), id(lowest)}
+            candidates = [a for a in active if id(a) not in protected_ids]
+            if not candidates:
+                candidates = list(active)
+            victim = min(candidates, key=lambda a: (a.velocity, a.end - a.start))
+            active.remove(victim)
+            if victim.start < n.start and (n.start - 0.015 - victim.start) >= min_dur:
+                victim.end = n.start - 0.015
+            else:
+                if victim in survived:
+                    survived.remove(victim)
+
+    return survived
+
+
 def split_two_hands_midi(
     raw_midi: pretty_midi.PrettyMIDI,
     split_pitch: int = 60,
     filter_level: str = "normal",
+    use_sustain_pedal: bool = True,
+    filter_octave_ghosts_enabled: bool = False,
+    merge_fragments: bool = True,
+    snap_chords: bool = True,
+    snap_ms: float = 35.0,
+    limit_polyphony_enabled: bool = True,
 ) -> tuple[pretty_midi.PrettyMIDI, float, int]:
-    out = pretty_midi.PrettyMIDI(resolution=480, initial_tempo=120)
+    tempo_times, tempo_bpms = raw_midi.get_tempo_changes()
+    init_tempo = float(tempo_bpms[0]) if len(tempo_bpms) > 0 else 120.0
+    out = pretty_midi.PrettyMIDI(resolution=480, initial_tempo=init_tempo)
     rh = pretty_midi.Instrument(program=0, name="Right Hand")
     lh = pretty_midi.Instrument(program=0, name="Left Hand")
 
     if filter_level == "strict":
         min_dur, min_vel, dedup_gap, max_polyphony = 0.12, 45, 0.10, 6
     else:
-        min_dur, min_vel, dedup_gap, max_polyphony = 0.05, 20, 0.04, 12
+        min_dur, min_vel, dedup_gap, max_polyphony = 0.05, 20, 0.04, 14
+
+    # (a) Apply CC64 sustain pedal extension if present
+    working_midi = apply_sustain_pedal(raw_midi) if use_sustain_pedal else raw_midi
 
     # 1. Collect valid notes, filtering out ultra-short/ultra-quiet noise (ignore pitch bends)
-    raw_notes: list[pretty_midi.Note] = []
-    for inst in raw_midi.instruments:
+    notes: list[pretty_midi.Note] = []
+    for inst in working_midi.instruments:
         if getattr(inst, "is_drum", False):
             continue
         for n in inst.notes:
@@ -640,7 +971,7 @@ def split_two_hands_midi(
             if dur < min_dur or vel < min_vel:
                 continue
             pitch = max(21, min(108, int(n.pitch)))
-            raw_notes.append(
+            notes.append(
                 pretty_midi.Note(
                     velocity=max(min_vel, min(127, vel)),
                     pitch=pitch,
@@ -649,49 +980,45 @@ def split_two_hands_midi(
                 )
             )
 
-    # 2. Deduplicate and resolve overlapping notes on the same pitch
-    by_pitch: dict[int, list[pretty_midi.Note]] = {}
-    for n in raw_notes:
-        by_pitch.setdefault(n.pitch, []).append(n)
+    # (b) Filter +1 octave harmonic ghost notes (opt-in via parameter)
+    if filter_octave_ghosts_enabled:
+        notes = filter_octave_ghosts(notes)
 
-    deduped_all: list[pretty_midi.Note] = []
-    for pitch_notes in by_pitch.values():
-        pitch_notes.sort(key=lambda x: (x.start, -x.velocity))
-        deduped: list[pretty_midi.Note] = []
-        for n in pitch_notes:
-            if deduped:
-                prev = deduped[-1]
-                if n.start - prev.start < dedup_gap:
-                    if n.velocity > prev.velocity:
-                        deduped[-1] = n
-                    continue
-                if n.start < prev.end:
-                    prev.end = n.start - 0.015
-                    if prev.end - prev.start < min_dur * 0.75:
-                        deduped.pop()
-            deduped.append(n)
-        deduped_all.extend(deduped)
+    # (c) Merge same-pitch fragments & resolve overlaps
+    if merge_fragments:
+        notes = merge_same_pitch_fragments(notes, min_dur=min_dur, dedup_gap=dedup_gap)
+    else:
+        by_pitch: dict[int, list[pretty_midi.Note]] = {}
+        for n in notes:
+            by_pitch.setdefault(n.pitch, []).append(n)
+        deduped_all: list[pretty_midi.Note] = []
+        for pitch_notes in by_pitch.values():
+            pitch_notes.sort(key=lambda x: (x.start, -x.velocity))
+            deduped: list[pretty_midi.Note] = []
+            for n in pitch_notes:
+                if deduped:
+                    prev = deduped[-1]
+                    if n.start - prev.start < dedup_gap:
+                        if n.velocity > prev.velocity:
+                            deduped[-1] = n
+                        continue
+                    if n.start < prev.end:
+                        prev.end = n.start - 0.020
+                        if prev.end - prev.start < min_dur * 0.75:
+                            deduped.pop()
+                deduped.append(n)
+            deduped_all.extend(deduped)
+        notes = deduped_all
 
-    # 3. Polyphony limiter: keep at most `max_polyphony` simultaneous notes (loudest survive)
-    deduped_all.sort(key=lambda x: (x.start, -x.velocity))
-    survived: list[pretty_midi.Note] = []
-    active: list[pretty_midi.Note] = []
+    # (d) Snap staggered chord onsets to cluster median (preserving arpeggios)
+    if snap_chords:
+        notes = snap_chord_onsets(notes, snap_ms=snap_ms, min_dur=min_dur)
 
-    for n in deduped_all:
-        active = [a for a in active if a.end > n.start + 0.005]
-        active.append(n)
-        survived.append(n)
+    # (e) Polyphony limiter: keep at most max_polyphony simultaneous notes (protecting highest & lowest)
+    if limit_polyphony_enabled:
+        notes = limit_polyphony(notes, max_polyphony=max_polyphony, min_dur=min_dur)
 
-        while len(active) > max_polyphony:
-            active.sort(key=lambda a: (a.velocity, a.end - a.start))
-            victim = active.pop(0)
-            if victim.start < n.start and (n.start - victim.start) >= min_dur:
-                victim.end = n.start - 0.015
-            else:
-                if victim in survived:
-                    survived.remove(victim)
-
-    for note in survived:
+    for note in notes:
         if note.pitch >= split_pitch:
             rh.notes.append(note)
         else:

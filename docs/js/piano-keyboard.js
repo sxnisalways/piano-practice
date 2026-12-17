@@ -29,6 +29,8 @@ export class PianoKeyboard {
     this.chordCorrect = new Set();
     this.wrongNotes = new Set();
     this.fingerHints = new Map(); // midi -> { finger, hand }
+    this.lastKeyState = new Map(); // midi -> state class string or ''
+    this.lastFingerKey = new Map(); // midi -> finger badge key string or ''
 
     this._bindPointerEvents();
     this.setRange(61);
@@ -52,6 +54,8 @@ export class PianoKeyboard {
     this.container.innerHTML = '';
     this.keyElements.clear();
     this.keyRects.clear();
+    this.lastKeyState.clear();
+    this.lastFingerKey.clear();
 
     const whiteMidis = [];
     for (let m = this.minMidi; m <= this.maxMidi; m += 1) {
@@ -86,6 +90,8 @@ export class PianoKeyboard {
 
       this.container.appendChild(el);
       this.keyElements.set(m, el);
+      this.lastKeyState.set(m, '');
+      this.lastFingerKey.set(m, '');
       this.keyRects.set(m, {
         leftFrac: leftPct / 100,
         widthFrac: widthPct / 100,
@@ -230,41 +236,44 @@ export class PianoKeyboard {
 
   _applyVisualStates() {
     for (const [midi, el] of this.keyElements.entries()) {
-      el.classList.remove(
-        'user-active',
-        'song-rh',
-        'song-lh',
-        'wait-target',
-        'chord-target',
-        'chord-correct',
-        'wrong'
-      );
-
+      let nextState = '';
       if (this.wrongNotes.has(midi)) {
-        el.classList.add('wrong');
+        nextState = 'wrong';
       } else if (this.chordCorrect.has(midi)) {
-        el.classList.add('chord-correct');
+        nextState = 'chord-correct';
       } else if (this.userPressed.has(midi)) {
-        el.classList.add('user-active');
+        nextState = 'user-active';
       } else if (this.waitTargets.has(midi)) {
-        el.classList.add('wait-target');
+        nextState = 'wait-target';
       } else if (this.chordTargets.has(midi)) {
-        el.classList.add('chord-target');
+        nextState = 'chord-target';
       } else if (this.songRH.has(midi)) {
-        el.classList.add('song-rh');
+        nextState = 'song-rh';
       } else if (this.songLH.has(midi)) {
-        el.classList.add('song-lh');
+        nextState = 'song-lh';
       }
 
-      const oldBadge = el.querySelector('.finger-badge');
-      if (oldBadge) oldBadge.remove();
+      const prevState = this.lastKeyState.get(midi) || '';
+      if (nextState !== prevState) {
+        if (prevState) el.classList.remove(prevState);
+        if (nextState) el.classList.add(nextState);
+        this.lastKeyState.set(midi, nextState);
+      }
 
       const hint = this.fingerHints.get(midi);
-      if (hint) {
-        const badge = document.createElement('span');
-        badge.className = `finger-badge ${hint.hand === 'L' ? 'lh' : 'rh'}`;
-        badge.textContent = String(hint.finger);
-        el.appendChild(badge);
+      const nextFingerKey = hint ? `${hint.hand === 'L' ? 'lh' : 'rh'}:${hint.finger}` : '';
+      const prevFingerKey = this.lastFingerKey.get(midi) || '';
+      if (nextFingerKey !== prevFingerKey) {
+        const oldBadge = el.querySelector('.finger-badge');
+        if (oldBadge) oldBadge.remove();
+
+        if (hint) {
+          const badge = document.createElement('span');
+          badge.className = `finger-badge ${hint.hand === 'L' ? 'lh' : 'rh'}`;
+          badge.textContent = String(hint.finger);
+          el.appendChild(badge);
+        }
+        this.lastFingerKey.set(midi, nextFingerKey);
       }
     }
   }
