@@ -28,3 +28,4 @@ setuptools<81
 ncls==0.0.68
 moduleconf
 pydub
+soxr

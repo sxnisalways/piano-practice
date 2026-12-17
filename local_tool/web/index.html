@@ -272,6 +272,47 @@
     }
     .badge-ok { color: #86efac; }
     .badge-warn { color: #fde68a; }
+    .engine-badge {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      vertical-align: middle;
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .engine-badge.transkun {
+      background: rgba(168, 85, 247, 0.16);
+      color: #e9d5ff;
+      border-color: rgba(168, 85, 247, 0.4);
+    }
+    .engine-badge.cover {
+      background: rgba(16, 185, 129, 0.16);
+      color: #a7f3d0;
+      border-color: rgba(16, 185, 129, 0.4);
+    }
+    .postproc-box {
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .checkbox-row input { width: 15px; height: 15px; accent-color: var(--accent); }
     .toast {
       padding: 10px 14px;
       border-radius: 10px;
@@ -371,6 +412,38 @@
           </label>
         </div>
 
+        <div id="postprocBox" class="postproc-box">
+          <div class="form-row">
+            <label class="field">
+              รวบคอร์ด (Chord Snap)
+              <select id="snapMsSelect">
+                <option value="0">ปิด (0ms)</option>
+                <option value="25">25ms</option>
+                <option value="35" selected>35ms (แนะนำ)</option>
+                <option value="50">50ms</option>
+              </select>
+            </label>
+            <label class="field">
+              ดึงโน้ตเข้าจังหวะ (Beat Quantize)
+              <div style="display:flex; gap:6px;">
+                <select id="quantizeStrengthSelect" style="flex:1;">
+                  <option value="0" selected>ปิด (0%)</option>
+                  <option value="0.4">อ่อน (40%)</option>
+                  <option value="0.6">กลาง (60%)</option>
+                </select>
+                <select id="quantizeGridSelect" style="width:74px;" disabled>
+                  <option value="1/8">1/8</option>
+                  <option value="1/16" selected>1/16</option>
+                </select>
+              </div>
+            </label>
+          </div>
+          <label class="checkbox-row">
+            <input id="filterOctaveGhostsCheck" type="checkbox" />
+            <span>กรองโน้ตผี +1 Octave (ตัดเสียงฮาร์มอนิกบาง ๆ ที่เด้งขึ้น 1 อ็อกเทฟ)</span>
+          </label>
+        </div>
+
         <div id="stemModeRow" style="display:none;">
           <label class="field">
             แทร็กที่ใช้แกะในโหมดเพลงเต็ม (ตัดเสียงร้องและกลองออกหมดแล้ว)
@@ -445,6 +518,11 @@
     const engineSelect = document.getElementById('engineSelect');
     const engineField = document.getElementById('engineField');
     const filterLevelSelect = document.getElementById('filterLevelSelect');
+    const postprocBox = document.getElementById('postprocBox');
+    const snapMsSelect = document.getElementById('snapMsSelect');
+    const quantizeStrengthSelect = document.getElementById('quantizeStrengthSelect');
+    const quantizeGridSelect = document.getElementById('quantizeGridSelect');
+    const filterOctaveGhostsCheck = document.getElementById('filterOctaveGhostsCheck');
     const stemModeRow = document.getElementById('stemModeRow');
     const stemModeSelect = document.getElementById('stemModeSelect');
     const btnStart = document.getElementById('btnStart');
@@ -485,7 +563,12 @@
         document.getElementById('cardCover').classList.toggle('active', modeVal === 'piano_cover');
         stemModeRow.style.display = modeVal === 'full' ? 'block' : 'none';
         engineField.style.display = modeVal === 'piano_cover' ? 'none' : 'flex';
+        postprocBox.style.display = modeVal === 'piano_cover' ? 'none' : 'flex';
       });
+    });
+
+    quantizeStrengthSelect.addEventListener('change', () => {
+      quantizeGridSelect.disabled = Number(quantizeStrengthSelect.value) === 0;
     });
 
     function setFile(file) {
@@ -542,9 +625,13 @@
         item.className = 'song-item';
         const dur = s.duration ? `${Math.round(s.duration)} วิ` : '-';
         const notes = s.noteCount ? `${s.noteCount} โน้ต` : '';
+        const eng = s.engine || (s.mode === 'sample' ? 'sample' : '');
+        const engLabel = eng === 'transkun' ? 'Transkun' : eng === 'basic_pitch' ? 'basic-pitch' : eng === 'piano_cover' ? 'Piano Cover' : eng === 'sample' ? 'ตัวอย่าง' : eng;
+        const engCls = eng === 'transkun' ? 'transkun' : eng === 'piano_cover' ? 'cover' : '';
+        const engBadge = engLabel ? `<span class="engine-badge ${engCls}">${engLabel}</span>` : '';
         item.innerHTML = `
           <div class="song-meta">
-            <div class="song-name">${s.title}</div>
+            <div class="song-name">${s.title}${engBadge}</div>
             <div class="song-sub">${s.artist || 'ไม่มีชื่อศิลปิน'} • ${s.difficulty || ''} • ${dur} ${notes ? '• ' + notes : ''}</div>
           </div>
           <button class="btn btn-del" type="button">ลบ</button>
@@ -588,6 +675,10 @@
       fd.append('engine', engineSelect.value);
       fd.append('filter_level', filterLevelSelect.value);
       fd.append('stem_mode', stemModeSelect.value);
+      fd.append('snap_ms', snapMsSelect.value);
+      fd.append('quantize_strength', quantizeStrengthSelect.value);
+      fd.append('quantize_grid', quantizeGridSelect.value);
+      fd.append('filter_octave_ghosts', filterOctaveGhostsCheck.checked ? 'true' : 'false');
 
       btnStart.disabled = true;
       progressWrap.classList.add('visible');

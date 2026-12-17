@@ -115,6 +115,10 @@ def run_transcription_job(
     engine: str,
     filter_level: str,
     stem_mode: str,
+    snap_ms: float = 35.0,
+    quantize_strength: float = 0.0,
+    quantize_grid: str = "1/16",
+    filter_octave_ghosts: bool = False,
 ) -> None:
     with WORKER_LOCK:
         with JOBS_LOCK:
@@ -144,7 +148,15 @@ def run_transcription_job(
             filter_level,
             "--stem-mode",
             stem_mode,
+            "--snap-ms",
+            str(snap_ms),
+            "--quantize-strength",
+            str(quantize_strength),
+            "--quantize-grid",
+            quantize_grid,
         ]
+        if filter_octave_ghosts:
+            cmd.append("--filter-octave-ghosts")
         if url:
             cmd.extend(["--url", url])
         elif upload_path is not None:
@@ -263,6 +275,10 @@ async def api_transcribe(
     engine: str = Form("basic_pitch"),
     filter_level: str = Form("normal"),
     stem_mode: str = Form("piano"),
+    snap_ms: float = Form(35.0),
+    quantize_strength: float = Form(0.0),
+    quantize_grid: str = Form("1/16"),
+    filter_octave_ghosts: bool = Form(False),
 ):
     if mode not in {"solo", "full", "piano_cover"}:
         raise HTTPException(status_code=400, detail="โหมดการแกะโน้ตไม่ถูกต้อง")
@@ -272,6 +288,12 @@ async def api_transcribe(
         raise HTTPException(status_code=400, detail="ระดับการกรองโน้ตไม่ถูกต้อง")
     if stem_mode not in {"piano", "other_mix"}:
         raise HTTPException(status_code=400, detail="โหมดแทร็กแยกเสียงไม่ถูกต้อง")
+    if not (0.0 <= snap_ms <= 100.0):
+        raise HTTPException(status_code=400, detail="ค่ารวบคอร์ด (snap_ms) ต้องอยู่ระหว่าง 0 ถึง 100")
+    if not (0.0 <= quantize_strength <= 1.0):
+        raise HTTPException(status_code=400, detail="ค่าดึงโน้ตเข้าจังหวะต้องอยู่ระหว่าง 0.0 ถึง 1.0")
+    if quantize_grid not in {"1/8", "1/16"}:
+        raise HTTPException(status_code=400, detail="กริดจังหวะต้องเป็น 1/8 หรือ 1/16")
     clean_start = start_time.strip()
     clean_end = end_time.strip()
     try:
@@ -337,6 +359,10 @@ async def api_transcribe(
             engine,
             filter_level,
             stem_mode,
+            snap_ms,
+            quantize_strength,
+            quantize_grid,
+            filter_octave_ghosts,
         ),
         daemon=True,
     )

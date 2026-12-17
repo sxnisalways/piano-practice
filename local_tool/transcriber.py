@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -935,6 +936,175 @@ def limit_polyphony(
     return survived
 
 
+def estimate_beats_from_audio(audio_wav_path: Path | str) -> tuple[np.ndarray, float | None, str]:
+    """Estimate real beat timestamps and average BPM from an audio WAV file."""
+    import librosa
+
+    y, sr = librosa.load(str(audio_wav_path), sr=22050, mono=True)
+    if y.size == 0 or len(y) / float(sr) < 2.0:
+        return (
+            np.array([], dtype=float),
+            None,
+            "ไฟล์เสียงสั้นเกินไป (< 2 วินาที) ข้ามการจับบีตอัตโนมัติ",
+        )
+
+    hop_length = 512
+    onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop_length)
+    if onset_env.size == 0 or float(np.percentile(onset_env, 95)) < 0.5:
+        return (
+            np.array([], dtype=float),
+            None,
+            "ไม่พบจุดเริ่มจังหวะที่ชัดเจนในเสียง ข้ามการจับบีตอัตโนมัติ",
+        )
+
+    _, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=hop_length)
+    beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=hop_length).astype(float)
+
+    if len(beat_times) < 6:
+        return (
+            np.array([], dtype=float),
+            None,
+            f"พบตำแหน่งบีตน้อยเกินไป ({len(beat_times)} บีต) ข้ามการดึงเข้าจังหวะอัตโนมัติ",
+        )
+
+    ibis = np.diff(beat_times)
+    median_ibi = float(np.median(ibis))
+    mean_ibi = float(np.mean(ibis))
+    if median_ibi <= 0 or not (40.0 <= 60.0 / median_ibi <= 220.0):
+        return (
+            np.array([], dtype=float),
+            None,
+            "ค่าความเร็วบีตอยู่นอกช่วงเปียโนปกติ (40–220 BPM) ข้ามการดึงเข้าจังหวะอัตโนมัติ",
+        )
+
+    ibi_cv = float(np.std(ibis) / mean_ibi) if mean_ibi > 0 else 1.0
+    if ibi_cv > 0.35:
+        return (
+            np.array([], dtype=float),
+            None,
+            f"จังหวะบีตไม่สม่ำเสมอพอ (CV={ibi_cv:.2f}) ข้ามการดึงเข้าจังหวะอัตโนมัติ",
+        )
+
+    beat_peaks = [
+        float(np.max(onset_env[max(0, int(bf) - 1) : min(len(onset_env), int(bf) + 2)]))
+        for bf in beat_frames
+    ]
+    beat_peak_mean = float(np.mean(beat_peaks)) if beat_peaks else 0.0
+    env_mean = float(np.mean(onset_env))
+    if env_mean > 0 and beat_peak_mean < 0.75 * env_mean:
+        return (
+            np.array([], dtype=float),
+            None,
+            "ตำแหน่งบีตไม่สอดคล้องกับพลังงานเสียง ข้ามการดึงเข้าจังหวะอัตโนมัติ",
+        )
+
+    estimated_bpm = round(60.0 / mean_ibi, 2)
+    return (
+        beat_times,
+        estimated_bpm,
+        f"จับบีตจริงได้ {len(beat_times)} บีต (เฉลี่ย {estimated_bpm:.1f} BPM)",
+    )
+
+
+def quantize_notes_to_beats(
+    notes: list[pretty_midi.Note],
+    audio_wav_path: Path | str,
+    grid: str = "1/16",
+    strength: float = 0.0,
+    tolerance_sec: float = 0.06,
+    min_dur: float = 0.05,
+) -> tuple[list[pretty_midi.Note], float | None, str]:
+    """Softly pull note onsets toward an adaptive per-beat 1/8 or 1/16 grid derived from real audio beats."""
+    if grid not in ("1/8", "1/16"):
+        raise ValueError(f"Unsupported quantize grid: {grid} (expected '1/8' or '1/16')")
+
+    cloned = [_clone_note(n) for n in notes]
+    beat_times, estimated_bpm, beat_msg = estimate_beats_from_audio(audio_wav_path)
+    if estimated_bpm is None or len(beat_times) < 6:
+        return cloned, None, beat_msg
+
+    strength = max(0.0, min(1.0, float(strength)))
+    if strength <= 0.0 or not cloned:
+        return (
+            cloned,
+            estimated_bpm,
+            f"{beat_msg} (ปิดการดึงเข้าจังหวะ 0% — บันทึก Tempo {estimated_bpm:.1f} BPM ลง MIDI)",
+        )
+
+    subdivs = 2 if grid == "1/8" else 4
+    grid_pts: list[float] = []
+
+    first_step = float(beat_times[1] - beat_times[0]) / subdivs
+    if first_step > 1e-4:
+        t = float(beat_times[0]) - first_step
+        while t >= 0.0:
+            grid_pts.append(t)
+            t -= first_step
+
+    for b0, b1 in zip(beat_times[:-1], beat_times[1:]):
+        step = float(b1 - b0) / subdivs
+        for k in range(subdivs):
+            grid_pts.append(float(b0) + k * step)
+
+    grid_pts.append(float(beat_times[-1]))
+
+    max_note_end = max(float(n.end) for n in cloned)
+    last_step = float(beat_times[-1] - beat_times[-2]) / subdivs
+    if last_step > 1e-4:
+        t = float(beat_times[-1]) + last_step
+        limit_t = max_note_end + 1.0
+        while t <= limit_t:
+            grid_pts.append(t)
+            t += last_step
+
+    grid_times = np.array(sorted(grid_pts), dtype=float)
+    moved = 0
+    for n in cloned:
+        idx = int(np.searchsorted(grid_times, float(n.start)))
+        candidates: list[float] = []
+        if idx > 0:
+            candidates.append(float(grid_times[idx - 1]))
+        if idx < len(grid_times):
+            candidates.append(float(grid_times[idx]))
+        if not candidates:
+            continue
+        nearest = min(candidates, key=lambda g: abs(g - float(n.start)))
+        if abs(nearest - float(n.start)) <= tolerance_sec:
+            shift = (nearest - float(n.start)) * strength
+            new_start = max(0.0, float(n.start) + shift)
+            if abs(new_start - float(n.start)) > 1e-6:
+                moved += 1
+            n.start = new_start
+            n.end = max(float(n.end), new_start + min_dur)
+
+    # Guarantee end >= start + min_dur and no same-pitch overlap introduced by quantization
+    by_pitch: dict[int, list[pretty_midi.Note]] = {}
+    for n in cloned:
+        n.end = max(float(n.end), float(n.start) + min_dur)
+        by_pitch.setdefault(int(n.pitch), []).append(n)
+
+    final_notes: list[pretty_midi.Note] = []
+    for pitch_notes in by_pitch.values():
+        pitch_notes.sort(key=lambda x: (x.start, x.end))
+        for i in range(len(pitch_notes) - 1):
+            prev = pitch_notes[i]
+            curr = pitch_notes[i + 1]
+            if prev.end > curr.start - 0.015:
+                if curr.start - 0.015 >= prev.start + min_dur:
+                    prev.end = curr.start - 0.015
+                else:
+                    curr.start = prev.end + 0.015
+                    curr.end = max(float(curr.end), float(curr.start) + min_dur)
+        final_notes.extend(pitch_notes)
+
+    final_notes.sort(key=lambda x: (x.start, x.pitch))
+    return (
+        final_notes,
+        estimated_bpm,
+        f"{beat_msg} | ดึงโน้ตเข้ากริด {grid} ({int(round(strength * 100))}%) จำนวน {moved}/{len(final_notes)} โน้ต",
+    )
+
+
 def split_two_hands_midi(
     raw_midi: pretty_midi.PrettyMIDI,
     split_pitch: int = 60,
@@ -945,12 +1115,14 @@ def split_two_hands_midi(
     snap_chords: bool = True,
     snap_ms: float = 35.0,
     limit_polyphony_enabled: bool = True,
+    audio_wav_path: Path | str | None = None,
+    quantize_strength: float = 0.0,
+    quantize_grid: str = "1/16",
+    quantize_tolerance_sec: float = 0.06,
+    log_fn: Callable[[str], None] | None = None,
 ) -> tuple[pretty_midi.PrettyMIDI, float, int]:
-    tempo_times, tempo_bpms = raw_midi.get_tempo_changes()
+    _, tempo_bpms = raw_midi.get_tempo_changes()
     init_tempo = float(tempo_bpms[0]) if len(tempo_bpms) > 0 else 120.0
-    out = pretty_midi.PrettyMIDI(resolution=480, initial_tempo=init_tempo)
-    rh = pretty_midi.Instrument(program=0, name="Right Hand")
-    lh = pretty_midi.Instrument(program=0, name="Left Hand")
 
     if filter_level == "strict":
         min_dur, min_vel, dedup_gap, max_polyphony = 0.12, 45, 0.10, 6
@@ -1011,12 +1183,31 @@ def split_two_hands_midi(
         notes = deduped_all
 
     # (d) Snap staggered chord onsets to cluster median (preserving arpeggios)
-    if snap_chords:
+    if snap_chords and snap_ms > 0.0:
         notes = snap_chord_onsets(notes, snap_ms=snap_ms, min_dur=min_dur)
+
+    # Optional per-beat adaptive quantization & real tempo estimation
+    if audio_wav_path is not None:
+        notes, estimated_bpm, q_msg = quantize_notes_to_beats(
+            notes,
+            audio_wav_path=audio_wav_path,
+            grid=quantize_grid,
+            strength=quantize_strength,
+            tolerance_sec=quantize_tolerance_sec,
+            min_dur=min_dur,
+        )
+        if log_fn is not None:
+            log_fn(q_msg)
+        if estimated_bpm is not None:
+            init_tempo = estimated_bpm
 
     # (e) Polyphony limiter: keep at most max_polyphony simultaneous notes (protecting highest & lowest)
     if limit_polyphony_enabled:
         notes = limit_polyphony(notes, max_polyphony=max_polyphony, min_dur=min_dur)
+
+    out = pretty_midi.PrettyMIDI(resolution=480, initial_tempo=init_tempo)
+    rh = pretty_midi.Instrument(program=0, name="Right Hand")
+    lh = pretty_midi.Instrument(program=0, name="Left Hand")
 
     for note in notes:
         if note.pitch >= split_pitch:
@@ -1061,7 +1252,17 @@ def transcribe_file(
     engine: str = "basic_pitch",
     filter_level: str = "normal",
     stem_mode: str = "piano",
+    snap_ms: float = 35.0,
+    quantize_strength: float = 0.0,
+    quantize_grid: str = "1/16",
+    filter_octave_ghosts: bool = False,
 ) -> dict:
+    if snap_ms < 0.0:
+        raise ValueError("ค่า snap_ms ต้องไม่ติดลบ")
+    if not (0.0 <= quantize_strength <= 1.0):
+        raise ValueError("ค่า quantize_strength ต้องอยู่ระหว่าง 0.0 ถึง 1.0")
+    if quantize_grid not in ("1/8", "1/16"):
+        raise ValueError("ค่า quantize_grid ต้องเป็น '1/8' หรือ '1/16'")
     ffmpeg_exe = find_ffmpeg()
     if not ffmpeg_exe:
         raise RuntimeError("ไม่พบ FFmpeg ในเครื่อง กรุณารัน setup.bat เพื่อติดตั้ง")
@@ -1164,7 +1365,16 @@ def transcribe_file(
 
             emit(90, "postprocess", "กำลังกรองโน้ตขยะ จัดแยกมือซ้าย/ขวา และบันทึกไฟล์ MIDI...")
             clean_midi, duration, note_count = split_two_hands_midi(
-                midi_data, split_pitch=split_pitch, filter_level=filter_level
+                midi_data,
+                split_pitch=split_pitch,
+                filter_level=filter_level,
+                filter_octave_ghosts_enabled=filter_octave_ghosts,
+                snap_chords=snap_ms > 0.0,
+                snap_ms=snap_ms,
+                audio_wav_path=extracted_wav,
+                quantize_strength=quantize_strength,
+                quantize_grid=quantize_grid,
+                log_fn=lambda msg: emit(94, "quantize", msg),
             )
             final_engine = engine
 
@@ -1211,6 +1421,10 @@ def main() -> int:
     parser.add_argument("--engine", choices=["basic_pitch", "transkun"], default="basic_pitch")
     parser.add_argument("--filter-level", choices=["normal", "strict"], default="normal")
     parser.add_argument("--stem-mode", choices=["piano", "other_mix"], default="piano")
+    parser.add_argument("--snap-ms", type=float, default=35.0, help="Chord onset snap window in ms (0 to disable)")
+    parser.add_argument("--quantize-strength", type=float, default=0.0, help="Beat quantization strength 0.0-1.0")
+    parser.add_argument("--quantize-grid", choices=["1/8", "1/16"], default="1/16", help="Beat quantization grid")
+    parser.add_argument("--filter-octave-ghosts", action="store_true", default=False, help="Enable +1 octave ghost filter")
     args = parser.parse_args()
 
     if not args.input and not args.url:
@@ -1231,6 +1445,10 @@ def main() -> int:
             engine=args.engine,
             filter_level=args.filter_level,
             stem_mode=args.stem_mode,
+            snap_ms=args.snap_ms,
+            quantize_strength=args.quantize_strength,
+            quantize_grid=args.quantize_grid,
+            filter_octave_ghosts=args.filter_octave_ghosts,
         )
         return 0
     except Exception as exc:
