@@ -119,6 +119,7 @@ def run_transcription_job(
     quantize_strength: float = 0.0,
     quantize_grid: str = "1/16",
     filter_octave_ghosts: bool = False,
+    cover_style: str = "pop",
 ) -> None:
     with WORKER_LOCK:
         with JOBS_LOCK:
@@ -154,6 +155,8 @@ def run_transcription_job(
             str(quantize_strength),
             "--quantize-grid",
             quantize_grid,
+            "--cover-style",
+            cover_style,
         ]
         if filter_octave_ghosts:
             cmd.append("--filter-octave-ghosts")
@@ -234,6 +237,7 @@ def api_status():
         "ffmpeg": find_ffmpeg() is not None,
         "ytdlp": importlib.util.find_spec("yt_dlp") is not None,
         "transkun": importlib.util.find_spec("transkun") is not None,
+        "pop2piano": importlib.util.find_spec("transformers") is not None,
         "git": get_git_status(),
         "songCount": len(read_songs_index()),
     }
@@ -279,9 +283,12 @@ async def api_transcribe(
     quantize_strength: float = Form(0.0),
     quantize_grid: str = Form("1/16"),
     filter_octave_ghosts: bool = Form(False),
+    cover_style: str = Form("pop"),
 ):
     if mode not in {"solo", "full", "piano_cover"}:
         raise HTTPException(status_code=400, detail="โหมดการแกะโน้ตไม่ถูกต้อง")
+    if cover_style not in {"ballad", "pop", "rhythmic"}:
+        raise HTTPException(status_code=400, detail="สไตล์ Piano Cover ไม่ถูกต้อง")
     if engine not in {"basic_pitch", "transkun"}:
         raise HTTPException(status_code=400, detail="เอนจินแกะโน้ตไม่ถูกต้อง")
     if filter_level not in {"normal", "strict"}:
@@ -363,6 +370,7 @@ async def api_transcribe(
             quantize_strength,
             quantize_grid,
             filter_octave_ghosts,
+            cover_style,
         ),
         daemon=True,
     )

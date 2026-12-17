@@ -390,8 +390,8 @@
           </label>
           <label class="mode-card" id="cardCover" style="grid-column: 1 / -1;">
             <input type="radio" name="mode" value="piano_cover" />
-            <span class="m-title">✨ Piano Cover อัตโนมัติ (มือขวาเมโลดี้ร้อง + มือซ้ายคอร์ด)</span>
-            <span class="m-desc">แยกเสียงร้องเป็นทำนองมือขวา (ทีละ 1 โน้ต) + จับคอร์ดดนตรีประกอบเป็นมือซ้าย (ช่วง C3–B3)</span>
+            <span class="m-title">✨ Piano Cover อัตโนมัติ (AI Pop2Piano — เปียโน 2 มือ)</span>
+            <span class="m-desc">ใช้ AI Pop2Piano เรียบเรียงเพลงเต็มวง (มีร้อง/กลอง/กีตาร์) เป็นเปียโน 2 มืออัตโนมัติ แยกมือซ้าย-ขวาพร้อมเล่นบน Falling Notes</span>
           </label>
         </div>
 
@@ -441,6 +441,17 @@
           <label class="checkbox-row">
             <input id="filterOctaveGhostsCheck" type="checkbox" />
             <span>กรองโน้ตผี +1 Octave (ตัดเสียงฮาร์มอนิกบาง ๆ ที่เด้งขึ้น 1 อ็อกเทฟ)</span>
+          </label>
+        </div>
+
+        <div id="coverStyleRow" style="display:none;">
+          <label class="field">
+            สไตล์ Piano Cover (Pop2Piano)
+            <select id="coverStyleSelect">
+              <option value="ballad">นุ่ม/ช้า (Ballad)</option>
+              <option value="pop" selected>ป๊อปมาตรฐาน (Pop)</option>
+              <option value="rhythmic">จังหวะแน่น (Rhythmic)</option>
+            </select>
           </label>
         </div>
 
@@ -525,6 +536,8 @@
     const filterOctaveGhostsCheck = document.getElementById('filterOctaveGhostsCheck');
     const stemModeRow = document.getElementById('stemModeRow');
     const stemModeSelect = document.getElementById('stemModeSelect');
+    const coverStyleRow = document.getElementById('coverStyleRow');
+    const coverStyleSelect = document.getElementById('coverStyleSelect');
     const btnStart = document.getElementById('btnStart');
     const btnPublish = document.getElementById('btnPublish');
     const progressWrap = document.getElementById('progressWrap');
@@ -562,8 +575,9 @@
         document.getElementById('cardFull').classList.toggle('active', modeVal === 'full');
         document.getElementById('cardCover').classList.toggle('active', modeVal === 'piano_cover');
         stemModeRow.style.display = modeVal === 'full' ? 'block' : 'none';
+        coverStyleRow.style.display = modeVal === 'piano_cover' ? 'block' : 'none';
         engineField.style.display = modeVal === 'piano_cover' ? 'none' : 'flex';
-        postprocBox.style.display = modeVal === 'piano_cover' ? 'none' : 'flex';
+        postprocBox.style.display = 'flex';
       });
     });
 
@@ -601,10 +615,11 @@
         const ff = data.ffmpeg ? '<span class="badge-ok">✓ FFmpeg พร้อม</span>' : '<span class="badge-warn">⚠ ไม่พบ FFmpeg</span>';
         const yt = data.ytdlp ? '<span class="badge-ok">✓ yt-dlp พร้อม</span>' : '<span class="badge-warn">⚠ ไม่พบ yt-dlp</span>';
         const tk = data.transkun ? '<span class="badge-ok">✓ Transkun พร้อม</span>' : '<span class="badge-warn">⚠ ไม่พบ Transkun</span>';
+        const p2p = data.pop2piano ? '<span class="badge-ok">✓ Pop2Piano พร้อม</span>' : '<span class="badge-warn">⚠ ไม่พบ Pop2Piano</span>';
         const git = data.git?.remote
           ? `<span class="badge-ok">✓ Git พร้อมส่ง (${data.git.remoteUrl})</span>`
           : '<span class="badge-warn">⚠ ยังไม่ได้ผูก GitHub Remote (ดูวิธีใน README.md)</span>';
-        statusLine.innerHTML = `${ff} | ${yt} | ${tk} | ${git}`;
+        statusLine.innerHTML = `${ff} | ${yt} | ${tk} | ${p2p} | ${git}`;
       } catch (_) {}
     }
 
@@ -626,8 +641,8 @@
         const dur = s.duration ? `${Math.round(s.duration)} วิ` : '-';
         const notes = s.noteCount ? `${s.noteCount} โน้ต` : '';
         const eng = s.engine || (s.mode === 'sample' ? 'sample' : '');
-        const engLabel = eng === 'transkun' ? 'Transkun' : eng === 'basic_pitch' ? 'basic-pitch' : eng === 'piano_cover' ? 'Piano Cover' : eng === 'sample' ? 'ตัวอย่าง' : eng;
-        const engCls = eng === 'transkun' ? 'transkun' : eng === 'piano_cover' ? 'cover' : '';
+        const engLabel = eng === 'transkun' ? 'Transkun' : eng === 'basic_pitch' ? 'basic-pitch' : eng === 'pop2piano' ? 'Pop2Piano' : eng === 'piano_cover' ? 'Piano Cover' : eng === 'sample' ? 'ตัวอย่าง' : eng;
+        const engCls = eng === 'transkun' ? 'transkun' : (eng === 'piano_cover' || eng === 'pop2piano') ? 'cover' : '';
         const engBadge = engLabel ? `<span class="engine-badge ${engCls}">${engLabel}</span>` : '';
         item.innerHTML = `
           <div class="song-meta">
@@ -679,6 +694,7 @@
       fd.append('quantize_strength', quantizeStrengthSelect.value);
       fd.append('quantize_grid', quantizeGridSelect.value);
       fd.append('filter_octave_ghosts', filterOctaveGhostsCheck.checked ? 'true' : 'false');
+      fd.append('cover_style', coverStyleSelect.value);
 
       btnStart.disabled = true;
       progressWrap.classList.add('visible');

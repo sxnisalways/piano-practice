@@ -252,6 +252,39 @@ def extract_audio_ffmpeg(
         raise RuntimeError(f"FFmpeg แปลงเสียงไม่สำเร็จ: {proc.stderr[-400:]}")
 
 
+def clean_demucs_stem_ffmpeg(
+    ffmpeg_exe: str,
+    input_wav: Path,
+    output_wav: Path,
+    highpass_hz: int = 55,
+    lowpass_hz: int = 4500,
+) -> Path:
+    """Apply gentle bandpass filter to Demucs stem to suppress drum/bass/cymbal bleed."""
+    cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-i",
+        str(input_wav),
+        "-af",
+        f"highpass=f={highpass_hz},lowpass=f={lowpass_hz}",
+        "-acodec",
+        "pcm_s16le",
+        str(output_wav),
+    ]
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_utf8_env(),
+    )
+    if proc.returncode != 0 or not output_wav.exists():
+        raise RuntimeError(f"FFmpeg กรองแทร็ก Demucs ไม่สำเร็จ: {proc.stderr[-400:]}")
+    return output_wav
+
+
 def separate_piano_demucs(wav_path: Path, demucs_out_dir: Path, stem_mode: str = "piano") -> Path:
     cmd = [
         sys.executable,
@@ -1120,6 +1153,7 @@ def split_two_hands_midi(
     quantize_grid: str = "1/16",
     quantize_tolerance_sec: float = 0.06,
     log_fn: Callable[[str], None] | None = None,
+    min_vel_override: int | None = None,
 ) -> tuple[pretty_midi.PrettyMIDI, float, int]:
     _, tempo_bpms = raw_midi.get_tempo_changes()
     init_tempo = float(tempo_bpms[0]) if len(tempo_bpms) > 0 else 120.0
@@ -1128,6 +1162,9 @@ def split_two_hands_midi(
         min_dur, min_vel, dedup_gap, max_polyphony = 0.12, 45, 0.10, 6
     else:
         min_dur, min_vel, dedup_gap, max_polyphony = 0.05, 20, 0.04, 14
+
+    if min_vel_override is not None:
+        min_vel = max(min_vel, int(min_vel_override))
 
     # (a) Apply CC64 sustain pedal extension if present
     working_midi = apply_sustain_pedal(raw_midi) if use_sustain_pedal else raw_midi
@@ -1256,6 +1293,7 @@ def transcribe_file(
     quantize_strength: float = 0.0,
     quantize_grid: str = "1/16",
     filter_octave_ghosts: bool = False,
+    cover_style: str = "pop",
 ) -> dict:
     if snap_ms < 0.0:
         raise ValueError("ค่า snap_ms ต้องไม่ติดลบ")
@@ -1263,6 +1301,8 @@ def transcribe_file(
         raise ValueError("ค่า quantize_strength ต้องอยู่ระหว่าง 0.0 ถึง 1.0")
     if quantize_grid not in ("1/8", "1/16"):
         raise ValueError("ค่า quantize_grid ต้องเป็น '1/8' หรือ '1/16'")
+    if cover_style not in ("ballad", "pop", "rhythmic"):
+        raise ValueError("ค่า cover_style ต้องเป็น 'ballad', 'pop' หรือ 'rhythmic'")
     ffmpeg_exe = find_ffmpeg()
     if not ffmpeg_exe:
         raise RuntimeError("ไม่พบ FFmpeg ในเครื่อง กรุณารัน setup.bat เพื่อติดตั้ง")
@@ -1309,34 +1349,62 @@ def transcribe_file(
         )
 
         if mode == "piano_cover":
-            emit(20, "demucs", "กำลังแยกเสียงร้องและดนตรีประกอบด้วย Demucs 4-stem (htdemucs CPU)...")
-            demucs_out = job_tmp / "demucs_out"
-            demucs_out.mkdir(parents=True, exist_ok=True)
-            vocals_wav, bass_wav, other_wav = separate_cover_demucs(extracted_wav, demucs_out)
+            try:
+                from pop2piano_engine import transcribe_pop2piano
 
-            emit(60, "melody", "กำลังแกะเมโลดี้เสียงร้องเป็นมือขวา (ทีละ 1 โน้ต)...")
-            rh_notes = extract_vocal_melody_notes(vocals_wav, filter_level=filter_level)
+                emit(18, "pop2piano", f"กำลังเริ่ม AI Pop2Piano (สไตล์ {cover_style}) เรียบเรียงเปียโน 2 มือ...")
+                raw_cover_midi = transcribe_pop2piano(
+                    extracted_wav,
+                    cover_style=cover_style,
+                    progress_fn=lambda pct, stage, msg: emit(pct, stage, msg),
+                )
+                emit(88, "postprocess", "กำลังจัดระเบียบโน้ต รวบคอร์ด และแยกมือซ้าย/ขวาสำหรับ Falling Notes...")
+                clean_midi, duration, note_count = split_two_hands_midi(
+                    raw_cover_midi,
+                    split_pitch=split_pitch,
+                    filter_level=filter_level,
+                    filter_octave_ghosts_enabled=filter_octave_ghosts,
+                    merge_fragments=True,
+                    snap_chords=snap_ms > 0.0,
+                    snap_ms=snap_ms,
+                    limit_polyphony_enabled=True,
+                    audio_wav_path=extracted_wav,
+                    quantize_strength=quantize_strength,
+                    quantize_grid=quantize_grid,
+                    log_fn=lambda msg: emit(94, "quantize", msg),
+                )
+                final_engine = "pop2piano"
+            except Exception as exc:
+                emit(20, "fallback", f"โหลด/รัน Pop2Piano ไม่สำเร็จ ({exc}) กำลังสลับใช้โหมดสำรอง (Demucs + เมโลดี้/คอร์ด)...")
+                demucs_out = job_tmp / "demucs_out"
+                demucs_out.mkdir(parents=True, exist_ok=True)
+                vocals_wav, bass_wav, other_wav = separate_cover_demucs(extracted_wav, demucs_out)
 
-            emit(80, "chords", "กำลังวิเคราะห์คอร์ดดนตรีประกอบเป็นมือซ้าย (C3–B3)...")
-            lh_notes = extract_accomp_chord_notes(bass_wav, other_wav, filter_level=filter_level)
+                emit(60, "melody", "กำลังแกะเมโลดี้เสียงร้องเป็นมือขวา (ทีละ 1 โน้ต)...")
+                rh_notes = extract_vocal_melody_notes(vocals_wav, filter_level=filter_level)
 
-            clean_midi = pretty_midi.PrettyMIDI(initial_tempo=120)
-            rh_inst = pretty_midi.Instrument(program=0, name="Right Hand")
-            lh_inst = pretty_midi.Instrument(program=0, name="Left Hand")
-            rh_inst.notes = rh_notes
-            lh_inst.notes = lh_notes
-            clean_midi.instruments.extend([rh_inst, lh_inst])
-            note_count = len(rh_notes) + len(lh_notes)
-            duration = round(float(clean_midi.get_end_time()), 2) if note_count > 0 else 0.0
-            final_engine = "piano_cover"
+                emit(80, "chords", "กำลังวิเคราะห์คอร์ดดนตรีประกอบเป็นมือซ้าย (C3–B3)...")
+                lh_notes = extract_accomp_chord_notes(bass_wav, other_wav, filter_level=filter_level)
+
+                clean_midi = pretty_midi.PrettyMIDI(initial_tempo=120)
+                rh_inst = pretty_midi.Instrument(program=0, name="Right Hand")
+                lh_inst = pretty_midi.Instrument(program=0, name="Left Hand")
+                rh_inst.notes = rh_notes
+                lh_inst.notes = lh_notes
+                clean_midi.instruments.extend([rh_inst, lh_inst])
+                note_count = len(rh_notes) + len(lh_notes)
+                duration = round(float(clean_midi.get_end_time()), 2) if note_count > 0 else 0.0
+                final_engine = "piano_cover"
         else:
             target_wav = extracted_wav
-            if is_full:
+            if mode == "full":
                 emit(25, "demucs", "กำลังแยกแทร็กเปียโนออกจากเสียงร้อง/กลองด้วย Demucs (CPU)...")
                 demucs_out = job_tmp / "demucs_out"
                 demucs_out.mkdir(parents=True, exist_ok=True)
-                target_wav = separate_piano_demucs(extracted_wav, demucs_out, stem_mode=stem_mode)
-                emit(65, "demucs", "แยกแทร็กเปียโนสำเร็จ กำลังเตรียมแกะโน้ต...")
+                raw_stem_wav = separate_piano_demucs(extracted_wav, demucs_out, stem_mode=stem_mode)
+                emit(64, "filter", "กำลังกรองเสียงเบสต่ำ/ฉาบรั่วจากแทร็กแยก (highpass 55Hz, lowpass 4500Hz)...")
+                target_wav = clean_demucs_stem_ffmpeg(ffmpeg_exe, raw_stem_wav, job_tmp / "piano_cleaned.wav")
+                emit(66, "demucs", "แยกและกรองแทร็กเปียโนสำเร็จ กำลังเตรียมแกะโน้ต...")
             else:
                 emit(35, "prepare", "เตรียมไฟล์เสียงเปียโนเดี่ยวเรียบร้อย กำลังโหลดโมเดลแกะโน้ต...")
 
@@ -1375,6 +1443,7 @@ def transcribe_file(
                 quantize_strength=quantize_strength,
                 quantize_grid=quantize_grid,
                 log_fn=lambda msg: emit(94, "quantize", msg),
+                min_vel_override=28 if mode == "full" else None,
             )
             final_engine = engine
 
@@ -1400,6 +1469,8 @@ def transcribe_file(
             "filterLevel": filter_level,
             "addedAt": datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
+        if mode == "piano_cover":
+            entry["coverStyle"] = cover_style
         update_songs_index(entry)
         emit(100, "done", f"แกะโน้ตสำเร็จ! พบ {note_count} โน้ต ({duration:.1f} วินาที)", {"song": entry})
         return entry
@@ -1425,6 +1496,7 @@ def main() -> int:
     parser.add_argument("--quantize-strength", type=float, default=0.0, help="Beat quantization strength 0.0-1.0")
     parser.add_argument("--quantize-grid", choices=["1/8", "1/16"], default="1/16", help="Beat quantization grid")
     parser.add_argument("--filter-octave-ghosts", action="store_true", default=False, help="Enable +1 octave ghost filter")
+    parser.add_argument("--cover-style", choices=["ballad", "pop", "rhythmic"], default="pop", help="Pop2Piano arrangement style")
     args = parser.parse_args()
 
     if not args.input and not args.url:
@@ -1449,6 +1521,7 @@ def main() -> int:
             quantize_strength=args.quantize_strength,
             quantize_grid=args.quantize_grid,
             filter_octave_ghosts=args.filter_octave_ghosts,
+            cover_style=args.cover_style,
         )
         return 0
     except Exception as exc:
