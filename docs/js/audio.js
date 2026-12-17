@@ -39,10 +39,18 @@ export class PianoAudio {
     this.onStatusChange = onStatusChange;
     this.unlocked = false;
     this.samplerLoaded = false;
+    this.samplerLoading = false;
+    this.samplerError = false;
+    this._samplerLoadPromise = null;
+    this._resolveSamplerLoad = null;
     this.songMuted = false;
 
     this.fallbackSynth = null;
     this.sampler = null;
+    this.songBus = null;
+    this.songSampler = null;
+    this.songFallbackSynth = null;
+    this._songInstForSession = null;
     this.compressor = null;
     this.limiter = null;
 
@@ -72,20 +80,70 @@ export class PianoAudio {
     }).connect(this.compressor);
     this.fallbackSynth.volume.value = -10;
 
+    this.samplerLoading = true;
+    this.samplerError = false;
+    this._samplerLoadPromise = new Promise((resolve) => {
+      this._resolveSamplerLoad = resolve;
+    });
+
     this.sampler = new Tone.Sampler({
       urls: SALAMANDER_URLS,
       baseUrl: SALAMANDER_BASE_URL,
-      release: 0.45,
+      release: 0.65,
       onload: () => {
         this.samplerLoaded = true;
+        this.samplerLoading = false;
+        this.samplerError = false;
+        this._attachSongSampler();
+        this._resolveSamplerLoad?.(true);
         this._emitStatus();
       },
       onerror: () => {
         this.samplerLoaded = false;
+        this.samplerLoading = false;
+        this.samplerError = true;
+        this._resolveSamplerLoad?.(false);
         this._emitStatus();
       },
     }).connect(this.compressor);
     this.sampler.volume.value = -6;
+
+    this._rebuildSongChain();
+    this._emitStatus();
+  }
+
+  _attachSongSampler() {
+    if (!this.sampler || !this.samplerLoaded || !this.songBus || typeof window.Tone === 'undefined') return;
+    const s = new window.Tone.Sampler({ release: 0.65 }).connect(this.songBus);
+    s.volume.value = -6;
+    // Share already-decoded AudioBuffers without re-downloading; never call s.dispose()
+    s._buffers = this.sampler._buffers;
+    this.songSampler = s;
+  }
+
+  _rebuildSongChain() {
+    if (typeof window.Tone === 'undefined' || !this.compressor) return;
+    const Tone = window.Tone;
+    this.songBus = new Tone.Gain(1).connect(this.compressor);
+    this.songFallbackSynth = new Tone.PolySynth(Tone.Synth, {
+      maxPolyphony: 32,
+      oscillator: { type: 'triangle' },
+      envelope: { attack: 0.01, decay: 0.3, sustain: 0.2, release: 0.4 },
+    }).connect(this.songBus);
+    this.songFallbackSynth.volume.value = -10;
+    this.songSampler = null;
+    if (this.samplerLoaded) {
+      this._attachSongSampler();
+    }
+  }
+
+  _getSongInstrument() {
+    if (this._songInstForSession) return this._songInstForSession;
+    const inst = this.songSampler && this.samplerLoaded ? this.songSampler : this.songFallbackSynth;
+    if (inst) {
+      this._songInstForSession = inst;
+    }
+    return inst;
   }
 
   async unlock() {
@@ -101,6 +159,13 @@ export class PianoAudio {
       this.unlocked = false;
     }
     this._emitStatus();
+    if (this.unlocked && !this.samplerLoaded && this.samplerLoading && this._samplerLoadPromise) {
+      await Promise.race([
+        this._samplerLoadPromise,
+        new Promise((r) => setTimeout(() => r(false), 3000)),
+      ]);
+      this._emitStatus();
+    }
     return this.unlocked;
   }
 
@@ -124,7 +189,7 @@ export class PianoAudio {
       return;
     }
 
-    const inst = this._getInstrument();
+    const inst = source === 'song' ? this._getSongInstrument() : this._getInstrument();
     if (!inst) return;
 
     const noteName = midiToNoteName(midi, 'en', true);
@@ -162,11 +227,18 @@ export class PianoAudio {
 
   scheduleSongNote(midi, velocity = 0.8, audioStartTime = null, durationSec = 0.25) {
     if (this.songMuted) return;
-    const inst = this._getInstrument();
+    if (!this.isAudioClockRunning()) return;
+    const inst = this._getSongInstrument();
     if (!inst) return;
     const now = this.getNow();
-    const start = audioStartTime === null ? now + 0.005 : Math.max(now + 0.005, audioStartTime);
-    const dur = Math.max(0.05, durationSec);
+    let start = now + 0.005;
+    let dur = Math.max(0.05, durationSec);
+    if (audioStartTime !== null) {
+      const lateness = now - audioStartTime;
+      if (lateness > 0.060) return;
+      start = lateness > 0 ? now + 0.005 : Math.max(now + 0.005, audioStartTime);
+      dur = Math.max(0.05, lateness > 0 ? durationSec - lateness : durationSec);
+    }
     const vel = Math.max(0.12, Math.min(0.75, velocity * 0.78));
     const noteName = midiToNoteName(midi, 'en', true);
     try {
@@ -179,7 +251,7 @@ export class PianoAudio {
       this.unlock();
     }
     if (this.songMuted) return;
-    const inst = this._getInstrument();
+    const inst = this._getSongInstrument();
     if (!inst) return;
     const noteName = midiToNoteName(midi, 'en', true);
     const vel = Math.max(0.12, Math.min(0.75, velocity * 0.78));
@@ -189,7 +261,7 @@ export class PianoAudio {
   }
 
   noteOff(midi, source = 'user') {
-    const inst = this._getInstrument();
+    const inst = source === 'song' ? this._getSongInstrument() : this._getInstrument();
     if (!inst) return;
 
     if (source === 'song') {
@@ -231,7 +303,7 @@ export class PianoAudio {
   }
 
   releaseAll() {
-    this.activeSongNotes.clear();
+    this.releaseAllSongNotes();
     this.activeUserNotes.clear();
     this.sustainedNotes.clear();
     const now = this.isAudioClockRunning() ? window.Tone.immediate() : undefined;
@@ -244,31 +316,51 @@ export class PianoAudio {
   }
 
   releaseAllSongNotes() {
-    if (this.activeUserNotes.size === 0 && this.sustainedNotes.size === 0) {
-      this.activeSongNotes.clear();
-      const now = this.isAudioClockRunning() ? window.Tone.immediate() : undefined;
+    this.activeSongNotes.clear();
+    this._songInstForSession = null;
+    if (!this.songBus) return;
+
+    const oldBus = this.songBus;
+    const oldSongSampler = this.songSampler;
+    const oldSongSynth = this.songFallbackSynth;
+
+    if (this.isAudioClockRunning()) {
+      const now = window.Tone.immediate();
       try {
-        this.sampler?.releaseAll(now);
+        oldBus.gain.cancelScheduledValues(now);
+        oldBus.gain.setValueAtTime(oldBus.gain.value, now);
+        oldBus.gain.linearRampToValueAtTime(0, now + 0.015);
       } catch (_) {}
       try {
-        this.fallbackSynth?.releaseAll(now);
+        oldSongSampler?.releaseAll(now);
       } catch (_) {}
-      return;
+      try {
+        oldSongSynth?.releaseAll(now);
+      } catch (_) {}
+      setTimeout(() => {
+        try {
+          oldSongSampler?.disconnect();
+        } catch (_) {}
+        try {
+          oldSongSynth?.dispose();
+        } catch (_) {}
+        try {
+          oldBus?.dispose();
+        } catch (_) {}
+      }, 50);
+    } else {
+      try {
+        oldSongSampler?.disconnect();
+      } catch (_) {}
+      try {
+        oldSongSynth?.dispose();
+      } catch (_) {}
+      try {
+        oldBus?.dispose();
+      } catch (_) {}
     }
 
-    const inst = this._getInstrument();
-    if (!inst) {
-      this.activeSongNotes.clear();
-      return;
-    }
-    for (const midi of Array.from(this.activeSongNotes)) {
-      this.activeSongNotes.delete(midi);
-      if (!this.activeUserNotes.has(midi)) {
-        try {
-          inst.triggerRelease(midiToNoteName(midi, 'en', true));
-        } catch (_) {}
-      }
-    }
+    this._rebuildSongChain();
   }
 
   playChord(notes, arpeggio = false) {
@@ -295,9 +387,15 @@ export class PianoAudio {
     if (this.unlocked && this.samplerLoaded) {
       label = 'Grand Piano พร้อม';
       ready = true;
-    } else if (this.unlocked) {
-      label = 'เสียงพร้อม (กำลังโหลดเปียโน...)';
+    } else if (this.samplerLoading) {
+      label = 'กำลังโหลดเสียงเปียโน...';
+      ready = false;
+    } else if (this.unlocked && this.samplerError) {
+      label = 'เสียงสำรองพร้อม (Synth)';
       ready = true;
+    } else if (this.unlocked) {
+      label = 'กำลังโหลดเสียงเปียโน...';
+      ready = false;
     }
     this.onStatusChange({ unlocked: this.unlocked, samplerLoaded: this.samplerLoaded, label, ready });
   }

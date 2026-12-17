@@ -47,10 +47,18 @@ export class ChordTrainerController {
     this.targetMidis = [];
     this.fingerMap = new Map();
     this.isActive = false;
+    this.quizNextTimer = null;
 
     this._buildUI();
     this._bindEvents();
     this.refresh();
+  }
+
+  _clearQuizTimer() {
+    if (this.quizNextTimer !== null) {
+      clearTimeout(this.quizNextTimer);
+      this.quizNextTimer = null;
+    }
   }
 
   setActive(active) {
@@ -58,6 +66,7 @@ export class ChordTrainerController {
     if (this.isActive) {
       this.refresh();
     } else {
+      this._clearQuizTimer();
       this.keyboard.clearAllHighlights();
     }
   }
@@ -153,6 +162,7 @@ export class ChordTrainerController {
   }
 
   _setQuizMode(enabled) {
+    this._clearQuizTimer();
     this.quizMode = enabled;
     this.btnPractice.classList.toggle('active', !enabled);
     this.btnQuiz.classList.toggle('active', enabled);
@@ -168,6 +178,7 @@ export class ChordTrainerController {
   }
 
   _pickRandomQuizChord() {
+    this._clearQuizTimer();
     const diatonic = getDiatonicChords(this.diatonicKeySelect.value);
     const pick = diatonic[Math.floor(Math.random() * diatonic.length)];
     this.rootPc = pick.rootPc;
@@ -298,8 +309,10 @@ export class ChordTrainerController {
         this.quizSolvedCurrent = true;
         this.quizScore += 1;
         this.quizScoreBadge.textContent = `คะแนน: ${this.quizScore}`;
-        setTimeout(() => {
-          if (this.quizMode) this._pickRandomQuizChord();
+        this._clearQuizTimer();
+        this.quizNextTimer = setTimeout(() => {
+          this.quizNextTimer = null;
+          if (this.quizMode && this.isActive) this._pickRandomQuizChord();
         }, 900);
       }
     } else if (wrongMidis.length > 0) {

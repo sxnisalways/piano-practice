@@ -1,9 +1,12 @@
-const CACHE_NAME = 'piano-hybrid-v4';
+const CACHE_NAME = 'piano-hybrid-v5';
+const SALAMANDER_CACHE = 'piano-salamander-v1';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './css/style.css',
+  './vendor/Tone.js',
+  './vendor/Midi.js',
   './js/app.js',
   './js/audio.js',
   './js/chord-trainer.js',
@@ -28,7 +31,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => k !== CACHE_NAME && k !== SALAMANDER_CACHE).map((k) => caches.delete(k)))
     )
   );
   self.clients.claim();
@@ -60,11 +63,27 @@ async function cacheFirst(request) {
   return response;
 }
 
+async function cacheFirstCrossOrigin(request, cacheName) {
+  const cached = await caches.match(request);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (response && response.ok && response.type === 'cors') {
+    const cache = await caches.open(cacheName);
+    cache.put(request, response.clone());
+  }
+  return response;
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+  if (url.origin === 'https://tonejs.github.io' && url.pathname.startsWith('/audio/salamander/') && url.pathname.endsWith('.mp3')) {
+    event.respondWith(cacheFirstCrossOrigin(request, SALAMANDER_CACHE));
+    return;
+  }
+
   if (url.origin !== self.location.origin) {
     return;
   }
