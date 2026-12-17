@@ -1,6 +1,19 @@
 {
   "songs": [
     {
+      "id": "purpeech-i-m-here-official-mv-470fe8",
+      "title": "PURPEECH - หนึ่งคนตรงนี้ (I'm here) [Official MV]",
+      "artist": "PURPEECH Official",
+      "difficulty": "ปานกลาง",
+      "file": "songs/purpeech-i-m-here-official-mv-470fe8.mid",
+      "duration": 11.01,
+      "noteCount": 47,
+      "mode": "solo",
+      "engine": "transkun",
+      "filterLevel": "normal",
+      "addedAt": "2026-12-18 01:03"
+    },
+    {
       "id": "cocktail-feat-official-mv-bffa46",
       "title": "งานเต้นรำในคืนพระจันทร์เต็มดวง - Cocktail feat. นิว นภัสสร (Official MV)",
       "artist": "GMM GRAMMY OFFICIAL",
@@ -12,19 +25,6 @@
       "engine": "transkun",
       "filterLevel": "normal",
       "addedAt": "2026-12-18 00:41"
-    },
-    {
-      "id": "song-f5d606",
-      "title": "ชาตินี้",
-      "artist": "ThreeManDownOfficial",
-      "difficulty": "ปานกลาง",
-      "file": "songs/song-f5d606.mid",
-      "duration": 198.8,
-      "noteCount": 644,
-      "mode": "full",
-      "engine": "transkun",
-      "filterLevel": "normal",
-      "addedAt": "2026-12-18 00:28"
     },
     {
       "id": "guncharlie-7-feat-kow-fellow-fellow--3a3a88",
