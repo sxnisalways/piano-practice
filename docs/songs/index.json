@@ -1,6 +1,19 @@
 {
   "songs": [
     {
+      "id": "crossroads-serious-bacon-feat-purpee-7d9d12",
+      "title": "เผื่อเราไม่ต้องลาจากกัน (Crossroads) - SERIOUS BACON feat. PURPEECH [Official MV]",
+      "artist": "BOXX MUSIC",
+      "difficulty": "ปานกลาง",
+      "file": "songs/crossroads-serious-bacon-feat-purpee-7d9d12.mid",
+      "duration": 35.0,
+      "noteCount": 290,
+      "mode": "solo",
+      "engine": "transkun",
+      "filterLevel": "normal",
+      "addedAt": "2026-12-18 12:08"
+    },
+    {
       "id": "purpeech-i-m-here-official-mv-470fe8",
       "title": "PURPEECH - หนึ่งคนตรงนี้ (I'm here) [Official MV]",
       "artist": "PURPEECH Official",
