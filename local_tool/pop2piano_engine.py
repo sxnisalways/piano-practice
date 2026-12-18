@@ -11,6 +11,7 @@ import librosa
 import numpy as np
 import pretty_midi
 import scipy.interpolate
+from scipy.ndimage import uniform_filter1d
 import torch
 from huggingface_hub import hf_hub_download
 from transformers import (
@@ -37,6 +38,53 @@ COVER_STYLE_TO_COMPOSER = {
     "pop": "composer4",
     "rhythmic": "composer13",
 }
+
+
+def stabilize_beat_times(beat_times: np.ndarray, duration: float | None = None) -> np.ndarray:
+    """Prune double beats (<0.55*dt_med) and interpolate wide gaps (>1.7*dt_med) for steady 4-beat bars."""
+    bt = np.asarray(beat_times, dtype=np.float64).ravel()
+    bt = bt[np.isfinite(bt) & (bt >= 0.0)]
+    if bt.size < 2:
+        return bt
+    bt = np.sort(bt)
+
+    diffs = np.diff(bt)
+    pos_diffs = diffs[diffs > 1e-6]
+    if pos_diffs.size == 0:
+        return bt
+    dt_med = float(np.median(pos_diffs))
+    if dt_med <= 1e-3:
+        return bt
+
+    # Pass 1: Remove double/too-close beats (< 0.55 * dt_med)
+    pruned: list[float] = [float(bt[0])]
+    for t in bt[1:]:
+        tf = float(t)
+        if tf - pruned[-1] < 0.55 * dt_med:
+            continue
+        pruned.append(tf)
+
+    # Pass 2: Interpolate wide gaps (> 1.7 * dt_med)
+    filled: list[float] = [pruned[0]]
+    for t in pruned[1:]:
+        prev = filled[-1]
+        gap = t - prev
+        if gap > 1.7 * dt_med:
+            n_slots = max(2, int(round(gap / dt_med)))
+            step = gap / n_slots
+            for k in range(1, n_slots):
+                filled.append(prev + k * step)
+        filled.append(t)
+
+    # Pass 3: Cover quiet leading/trailing sections if beats were missed at start or end
+    while filled[0] > 1.7 * dt_med and (filled[0] - dt_med) >= 0.0:
+        filled.insert(0, filled[0] - dt_med)
+
+    if duration is not None and duration > 0.0 and (duration - filled[-1]) > 1.7 * dt_med:
+        while (filled[-1] + dt_med) <= duration:
+            filled.append(filled[-1] + dt_med)
+
+    return np.asarray(filled, dtype=np.float64)
 
 
 class WindowsPop2PianoFeatureExtractor:
@@ -86,7 +134,9 @@ class WindowsPop2PianoFeatureExtractor:
                 )
                 beat_times = librosa.frames_to_time(beat_frames, sr=sampling_rate, hop_length=hop).astype(np.float64)
 
-        if len(beat_times) < 4:
+        if len(beat_times) >= 4:
+            beat_times = stabilize_beat_times(beat_times, duration=duration)
+        else:
             beat_times = np.arange(0.0, max(2.0, duration), 0.5, dtype=np.float64)
         return beat_times
 
@@ -227,11 +277,149 @@ def load_pop2piano_model_and_tokenizer(
     return model, tokenizer
 
 
+def _to_mono_audio(audio: np.ndarray) -> np.ndarray:
+    y = np.asarray(audio, dtype=np.float32)
+    if y.ndim == 2:
+        if y.shape[0] <= 8 and y.shape[1] > y.shape[0]:
+            y = np.mean(y, axis=0)
+        else:
+            y = np.mean(y, axis=1)
+    elif y.ndim > 2:
+        y = y.reshape(-1)
+    return y
+
+
+def _group_notes_by_onset(notes: list[pretty_midi.Note], tol: float = 0.050) -> list[list[pretty_midi.Note]]:
+    ordered = sorted(notes, key=lambda n: (float(n.start), int(n.pitch)))
+    groups: list[list[pretty_midi.Note]] = []
+    for n in ordered:
+        if not groups or (float(n.start) - float(groups[-1][0].start)) > tol:
+            groups.append([n])
+        else:
+            groups[-1].append(n)
+    return groups
+
+
+def apply_audio_dynamics(
+    pm: pretty_midi.PrettyMIDI,
+    audio: np.ndarray,
+    sr: int,
+    split_pitch: int = 60,
+) -> pretty_midi.PrettyMIDI:
+    """Apply smoothed RMS energy dynamics and RH/LH voicing separation to Pop2Piano notes."""
+    y = _to_mono_audio(audio)
+    if y.size == 0 or sr <= 0:
+        return pm
+
+    hop_length = 512
+    frame_length = 2048
+    rms = librosa.feature.rms(y=y, frame_length=frame_length, hop_length=hop_length, center=True)[0].astype(np.float64)
+    if rms.size == 0:
+        return pm
+
+    win_frames = max(1, int(round(0.35 * sr / hop_length)))
+    if win_frames % 2 == 0:
+        win_frames += 1
+    rms_smooth = uniform_filter1d(rms, size=win_frames, mode="nearest")
+    rms_times = librosa.frames_to_time(np.arange(rms_smooth.size), sr=sr, hop_length=hop_length)
+
+    active = rms_smooth[rms_smooth > 1e-5]
+    ref = active if active.size >= max(4, int(0.2 * rms_smooth.size)) else rms_smooth
+    p10 = float(np.percentile(ref, 10))
+    p95 = float(np.percentile(ref, 95))
+    denom = p95 - p10
+
+    all_notes: list[pretty_midi.Note] = []
+    for inst in pm.instruments:
+        if getattr(inst, "is_drum", False):
+            continue
+        all_notes.extend(inst.notes)
+
+    if not all_notes:
+        return pm
+
+    for group in _group_notes_by_onset(all_notes, tol=0.050):
+        max_pitch = max(int(n.pitch) for n in group)
+        for n in group:
+            if denom > 1e-6:
+                e = float(np.interp(float(n.start), rms_times, rms_smooth))
+                ratio = (e - p10) / denom
+                base_vel = float(np.clip(44.0 + ratio * 54.0, 40.0, 102.0))
+            else:
+                base_vel = 72.0
+
+            pitch = int(n.pitch)
+            if pitch < split_pitch:
+                vel = int(round(base_vel - 10.0))
+            elif pitch == max_pitch:
+                vel = int(round(base_vel + 10.0))
+            else:
+                vel = int(round(base_vel))
+
+            n.velocity = max(36, min(112, vel))
+
+    return pm
+
+
+def apply_musical_legato(pm: pretty_midi.PrettyMIDI, split_pitch: int = 60) -> pretty_midi.PrettyMIDI:
+    """Extend LH accompaniment across bar boundaries and gently bridge RH melody phrases without same-pitch overlap."""
+    all_notes: list[pretty_midi.Note] = []
+    for inst in pm.instruments:
+        if getattr(inst, "is_drum", False):
+            continue
+        all_notes.extend(inst.notes)
+
+    if not all_notes:
+        return pm
+
+    by_pitch: dict[int, list[pretty_midi.Note]] = {}
+    for n in all_notes:
+        by_pitch.setdefault(int(n.pitch), []).append(n)
+
+    next_same_pitch: dict[int, float | None] = {}
+    for pitch_notes in by_pitch.values():
+        pitch_notes.sort(key=lambda x: (float(x.start), float(x.end)))
+        for idx, n in enumerate(pitch_notes):
+            next_same_pitch[id(n)] = float(pitch_notes[idx + 1].start) if idx + 1 < len(pitch_notes) else None
+
+    lh_notes = [n for n in all_notes if int(n.pitch) < split_pitch]
+    rh_notes = [n for n in all_notes if int(n.pitch) >= split_pitch]
+
+    lh_groups = _group_notes_by_onset(lh_notes, tol=0.050)
+    for g_idx in range(len(lh_groups) - 1):
+        next_lh_start = min(float(m.start) for m in lh_groups[g_idx + 1])
+        for n in lh_groups[g_idx]:
+            gap = next_lh_start - float(n.end)
+            if 0.030 < gap < 1.8:
+                target_end = min(next_lh_start - 0.030, float(n.start) + 2.0)
+                nsp = next_same_pitch.get(id(n))
+                if nsp is not None:
+                    target_end = min(target_end, nsp - 0.030)
+                if target_end > float(n.end):
+                    n.end = float(target_end)
+
+    rh_groups = _group_notes_by_onset(rh_notes, tol=0.050)
+    for g_idx in range(len(rh_groups) - 1):
+        next_rh_start = min(float(m.start) for m in rh_groups[g_idx + 1])
+        for n in rh_groups[g_idx]:
+            gap = next_rh_start - float(n.end)
+            if 0.025 < gap <= 0.35:
+                target_end = next_rh_start - 0.025
+                nsp = next_same_pitch.get(id(n))
+                if nsp is not None:
+                    target_end = min(target_end, nsp - 0.025)
+                if target_end > float(n.end):
+                    n.end = float(target_end)
+
+    return pm
+
+
 def transcribe_pop2piano(
     wav_path: Path | str,
     cover_style: str = "pop",
     progress_fn: Callable[[int, str, str], None] | None = None,
     batch_size: int = 2,
+    split_pitch: int = 60,
 ) -> pretty_midi.PrettyMIDI:
     """Generate a 2-hand piano cover PrettyMIDI from an audio file using Pop2Piano on CPU."""
     if cover_style not in COVER_STYLE_TO_COMPOSER:
@@ -294,6 +482,9 @@ def transcribe_pop2piano(
             feature_extractor_output=inputs,
         )
         pm = decoded["pretty_midi_objects"][0]
+        _emit(86, "pop2piano", "กำลังปรับ Dynamic ตามเสียงต้นฉบับและเชื่อมหางโน้ต...")
+        pm = apply_audio_dynamics(pm, audio=audio, sr=int(sr), split_pitch=split_pitch)
+        pm = apply_musical_legato(pm, split_pitch=split_pitch)
     finally:
         del model, tokenizer, inputs, input_features, batches
         gc.collect()

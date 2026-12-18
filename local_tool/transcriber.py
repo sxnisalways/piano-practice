@@ -1357,6 +1357,7 @@ def transcribe_file(
                     extracted_wav,
                     cover_style=cover_style,
                     progress_fn=lambda pct, stage, msg: emit(pct, stage, msg),
+                    split_pitch=split_pitch,
                 )
                 emit(88, "postprocess", "กำลังจัดระเบียบโน้ต รวบคอร์ด และแยกมือซ้าย/ขวาสำหรับ Falling Notes...")
                 clean_midi, duration, note_count = split_two_hands_midi(
